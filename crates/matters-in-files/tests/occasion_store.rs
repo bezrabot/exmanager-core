@@ -1,5 +1,6 @@
 use exmanager_core::matters::MatterId;
-use exmanager_core::occasions::{AgentId, CLAIM_TTL_MS, Decision, Occasion, Standing};
+use exmanager_core::occasions::{AgentId, Decision, Occasion, Standing, CLAIM_TTL_MS};
+use exmanager_core::people::PersonId;
 use matters_in_files::{OccasionStore, StoreError};
 use std::env;
 use std::process::{Command, Stdio};
@@ -145,6 +146,7 @@ fn said_persists_text_and_answer_and_shares_the_folder_undo() {
         .said(
             &occasion,
             &dot,
+            &PersonId("invented-person".into()),
             "Invented message",
             Some("Invented answer".into()),
         )
@@ -153,12 +155,19 @@ fn said_persists_text_and_answer_and_shares_the_folder_undo() {
         store.read(&occasion).unwrap(),
         Some(Standing::Said {
             by: dot.clone(),
+            to: PersonId("invented-person".into()),
             text: "Invented message".into(),
             answer: Some("Invented answer".into()),
         })
     );
     assert!(matches!(
-        store.said(&occasion, &agent("other"), "overwriting", None),
+        store.said(
+            &occasion,
+            &agent("other"),
+            &PersonId("invented-person".into()),
+            "overwriting",
+            None,
+        ),
         Err(StoreError::NotClaimed(_))
     ));
 
