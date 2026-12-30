@@ -3,11 +3,8 @@ use exmanager_core::people::{GroupId, PersonId};
 use matters_in_files::{Document, Store, StoreError};
 use std::fs;
 
-#[test]
-fn hand_edits_conflict_then_survive_a_move_and_a_persistent_undo() {
-    let folder = tempfile::tempdir().unwrap();
-    let store = Store::<Matter>::new(folder.path());
-    let matter = Matter {
+fn case_matter() -> Matter {
+    Matter {
         id: MatterId("case-7".into()),
         title: "First result".into(),
         within: Some(MatterId("old-parent".into())),
@@ -19,7 +16,14 @@ fn hand_edits_conflict_then_survive_a_move_and_a_persistent_undo() {
         source: None,
         state: State::Open,
         waits_for: vec![],
-    };
+    }
+}
+
+#[test]
+fn hand_edits_conflict_then_survive_a_move_and_a_persistent_undo() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::<Matter>::new(folder.path());
+    let matter = case_matter();
     store.create(&Document::new(matter.clone())).unwrap();
     let path = folder.path().join("case-7.md");
     let original = fs::read_to_string(&path).unwrap();
@@ -71,4 +75,30 @@ fn hand_edits_conflict_then_survive_a_move_and_a_persistent_undo() {
     reopened.create(&Document::new(extra)).unwrap();
     assert!(reopened.undo_last().unwrap());
     assert!(!folder.path().join("case-8.md").exists());
+}
+
+#[test]
+fn hand_edited_pending_change_does_not_block_the_whole_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::<Matter>::new(folder.path());
+    let matter = case_matter();
+    store.create(&Document::new(matter.clone())).unwrap();
+    let path = folder.path().join("case-7.md");
+    let before = fs::read_to_string(&path).unwrap();
+
+    // A crash left this prepared change behind, and while the program was
+    // down a person edited the file by hand, so neither side applies.
+    let after = before.replacen("First result", "Prepared while down", 1);
+    let pending = serde_json::json!({"file": "case-7.md", "before": before, "after": after});
+    let history = folder.path().join(".history");
+    fs::create_dir(&history).unwrap();
+    fs::write(history.join("pending.json"), pending.to_string()).unwrap();
+    let handwritten = before.replacen("First result", "Handwritten while down", 1);
+    fs::write(&path, &handwritten).unwrap();
+
+    // One hand edit must not block every write in the folder.
+    let mut extra = matter.clone();
+    extra.id = MatterId("case-8".into());
+    store.create(&Document::new(extra)).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), handwritten);
 }
