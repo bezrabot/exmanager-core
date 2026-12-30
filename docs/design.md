@@ -57,6 +57,7 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 - Events use the extension `io.modelcontextprotocol/events`: new matter, due today, somebody answered, call transcribed. An event carries an id and a reason, no text. ChatGPT accepts webhook delivery only; FastAgent polls or streams.
 - Works alone. UserIO adds messengers, mail and calls; BezHands adds the person's own machine; agent-herder takes work for agents, and the matter keeps a link to it.
 - Outward it goes only through the connections of the person it works for.
+- Telegram voice goes unchanged (OGG/Opus) only to the privately configured OpenAI-compatible transcription server; on failure, tell the sender and keep the recording for another try instead of creating an empty matter.
 - Inner loop: FastAgent as a separate process, on a cheap model by default.
 
 ## Memory and privacy
