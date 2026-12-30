@@ -215,7 +215,7 @@ fn said_persists_text_and_late_answer_and_never_shares_undo() {
     ));
 
     // Undo reaches the earlier record even after occasion writes.
-    assert!(records.undo_last().unwrap());
+    assert!(records.undo_last().unwrap().applied);
     assert!(!folder.path().join("invented-record-undo.md").exists());
     assert_eq!(
         store.read(&occasion).unwrap().unwrap(),
