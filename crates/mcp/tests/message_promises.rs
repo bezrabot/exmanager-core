@@ -185,6 +185,7 @@ async fn only_an_allowed_chat_reaches_the_model_and_a_promise_becomes_one_find()
         Arc::new(TestCallers),
         http::HeaderValue::from_static("Bearer"),
         stop.child_token(),
+        || 0,
     )
     .merge(Router::new().route("/chat/completions", post(handler)));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
