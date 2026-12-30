@@ -3,7 +3,7 @@
 
 mod store;
 
-pub use store::{Load, LoadIssue, Snapshot, Store, StoreError};
+pub use store::{Committed, Load, LoadIssue, SetAside, Snapshot, Store, StoreError};
 
 use exmanager_core::matters::Matter;
 use exmanager_core::people::{Group, Person};

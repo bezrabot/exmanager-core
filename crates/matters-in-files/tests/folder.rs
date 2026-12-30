@@ -66,19 +66,19 @@ fn hand_edits_conflict_then_survive_a_move_and_a_persistent_undo() {
     assert!(!folder.path().join("new-parent").exists());
 
     let reopened = Store::<Matter>::new(folder.path());
-    assert!(reopened.undo_last().unwrap());
+    assert!(reopened.undo_last().unwrap().applied);
     assert_eq!(fs::read_to_string(&path).unwrap(), handwritten);
 
     // Creating a record is also reversible.
     let mut extra = moved;
     extra.id = MatterId("case-8".into());
     reopened.create(&Document::new(extra)).unwrap();
-    assert!(reopened.undo_last().unwrap());
+    assert!(reopened.undo_last().unwrap().applied);
     assert!(!folder.path().join("case-8.md").exists());
 }
 
 #[test]
-fn hand_edited_pending_change_does_not_block_the_whole_folder() {
+fn hand_edited_pending_change_is_reported_and_all_writes_resume() {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::<Matter>::new(folder.path());
     let matter = case_matter();
@@ -96,9 +96,26 @@ fn hand_edited_pending_change_does_not_block_the_whole_folder() {
     let handwritten = before.replacen("First result", "Handwritten while down", 1);
     fs::write(&path, &handwritten).unwrap();
 
-    // One hand edit must not block every write in the folder.
+    // The next write goes through, keeps the hand edit, and reports the file.
     let mut extra = matter.clone();
     extra.id = MatterId("case-8".into());
-    store.create(&Document::new(extra)).unwrap();
+    let committed = store.create(&Document::new(extra.clone())).unwrap();
+    let set_aside = committed.set_aside.expect("the hand edit is reported");
+    assert_eq!(set_aside.file, path);
+    assert!(set_aside.kept_at.starts_with(&history));
     assert_eq!(fs::read_to_string(&path).unwrap(), handwritten);
+
+    // The interrupted change stays readable in .history, nothing blocks.
+    assert!(!history.join("pending.json").exists());
+    let kept: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&set_aside.kept_at).unwrap()).unwrap();
+    assert_eq!(kept, pending);
+
+    // Later writes carry no recovery report, and undo still works.
+    let mut another = extra;
+    another.id = MatterId("case-9".into());
+    let committed = store.create(&Document::new(another)).unwrap();
+    assert_eq!(committed.set_aside, None);
+    assert!(store.undo_last().unwrap().applied);
+    assert!(!folder.path().join("case-9.md").exists());
 }

@@ -76,6 +76,40 @@ pub struct Load<T> {
     pub issues: Vec<LoadIssue>,
 }
 
+/// A prepared change from an interrupted write that could neither be applied
+/// nor dropped, because its file was hand-edited while the program was down.
+/// The hand edit is untouched; the interrupted change stays readable as a
+/// `.history` revision.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SetAside {
+    /// The record file the person edited by hand.
+    pub file: PathBuf,
+    /// The `.history` revision keeping the interrupted change readable.
+    pub kept_at: PathBuf,
+}
+
+impl fmt::Display for SetAside {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} was hand-edited after an interrupted write; the prepared change stays readable in {}",
+            self.file.display(),
+            self.kept_at.display()
+        )
+    }
+}
+
+/// The outcome of one store write.
+#[derive(Debug)]
+pub struct Committed {
+    /// Whether the change took effect; `undo_last` with nothing to undo
+    /// reports false, `create` and `update` report true on success.
+    pub applied: bool,
+    /// A prepared change from an earlier interrupted write, set aside while
+    /// opening the history because its file was hand-edited meanwhile.
+    pub set_aside: Option<SetAside>,
+}
+
 /// One entity type in an existing, caller-authorized local folder.
 ///
 /// Cooperating store writers are serialized. For hand edits, the store checks
@@ -127,46 +161,61 @@ impl<T: Record> Store<T> {
     }
 
     /// Create a record without replacing an existing file, even a broken one.
-    pub fn create(&self, document: &Document<T>) -> Result<()> {
+    pub fn create(&self, document: &Document<T>) -> Result<Committed> {
         let id = document.record.id();
         let file = file_name(id)?;
         let text = record_to_text(document).map_err(StoreError::Encode)?;
-        let history = History::open(&self.root)?;
+        let (history, set_aside) = History::open(&self.root)?;
         history.commit(Change {
             file,
             before: None,
             after: Some(text),
+        })?;
+        Ok(Committed {
+            applied: true,
+            set_aside,
         })
     }
 
     /// Replace the typed fields without changing the id, unknown fields, or
     /// Markdown body. A stale snapshot is a conflict, not a forced write.
-    pub fn update(&self, snapshot: &Snapshot<T>, record: T) -> Result<()> {
+    pub fn update(&self, snapshot: &Snapshot<T>, record: T) -> Result<Committed> {
         let file = file_name(snapshot.document.record.id())?;
         if record.id() != snapshot.document.record.id() || self.root.join(&file) != snapshot.path {
             return Err(StoreError::WrongFile(snapshot.path.clone()));
         }
         let after = format_document(&record, &snapshot.document.extra, &snapshot.document.body)
             .map_err(StoreError::Encode)?;
-        let history = History::open(&self.root)?;
+        let (history, set_aside) = History::open(&self.root)?;
         history.commit(Change {
             file,
             before: Some(snapshot.text.clone()),
             after: Some(after),
+        })?;
+        Ok(Committed {
+            applied: true,
+            set_aside,
         })
     }
 
     /// Restore the exact bytes before the folder's latest store change (or
     /// remove its newly created file). Refuse to undo over a hand edit. Undo
     /// is itself recorded, so applying it twice redoes the original change.
-    pub fn undo_last(&self) -> Result<bool> {
-        let history = History::open(&self.root)?;
+    /// Reports `applied == false` when there is nothing to undo.
+    pub fn undo_last(&self) -> Result<Committed> {
+        let (history, set_aside) = History::open(&self.root)?;
         let Some(number) = history.latest()? else {
-            return Ok(false);
+            return Ok(Committed {
+                applied: false,
+                set_aside,
+            });
         };
         let change = read_change(&history.revision(number))?;
         history.commit(change.reversed())?;
-        Ok(true)
+        Ok(Committed {
+            applied: true,
+            set_aside,
+        })
     }
 
     fn read(&self, path: &Path) -> Result<Snapshot<T>> {
@@ -220,7 +269,7 @@ struct History<'a> {
 }
 
 impl<'a> History<'a> {
-    fn open(root: &'a Path) -> Result<Self> {
+    fn open(root: &'a Path) -> Result<(Self, Option<SetAside>)> {
         let directory = root.join(".history");
         let mut builder = DirBuilder::new();
         #[cfg(unix)]
@@ -255,8 +304,8 @@ impl<'a> History<'a> {
             directory,
             _lock: lock,
         };
-        history.recover_pending()?;
-        Ok(history)
+        let set_aside = history.recover_pending()?;
+        Ok((history, set_aside))
     }
 
     fn pending(&self) -> PathBuf {
@@ -297,21 +346,31 @@ impl<'a> History<'a> {
         Ok(self.revision(next))
     }
 
-    fn recover_pending(&self) -> Result<()> {
+    fn recover_pending(&self) -> Result<Option<SetAside>> {
         let pending = self.pending();
         let Some(text) = read_text(&pending)? else {
-            return Ok(());
+            return Ok(None);
         };
         let change = parse_change(&text, &pending)?;
         let target = self.root.join(&change.file);
         let actual = read_text(&target)?;
         if actual == change.after {
-            self.finish(&pending, &self.next_revision()?)
+            self.finish(&pending, &self.next_revision()?)?;
+            Ok(None)
         } else if actual == change.before {
             fs::remove_file(&pending).map_err(at(&pending))?;
-            sync_folder(&self.directory)
+            sync_folder(&self.directory)?;
+            Ok(None)
         } else {
-            Err(StoreError::Conflict(target))
+            // The person edited the file while the program was down: keep the
+            // interrupted change readable as a revision and let every write
+            // resume without touching the hand edit.
+            let revision = self.next_revision()?;
+            self.finish(&pending, &revision)?;
+            Ok(Some(SetAside {
+                file: target,
+                kept_at: revision,
+            }))
         }
     }
 
