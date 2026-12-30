@@ -18,8 +18,6 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 14. Later: a contribution ledger as one more connection, with the employee's consent.
 15. 30 December 2026: Accept Telegram voice messages from the start, transcribe them only on the configured OpenAI-compatible server, and keep the original for another try if recognition fails.
 
-16. 30 December 2026: Keep the MCP book in files, with private vaults, explicit sharing, undo after a restart, and coordination between one person’s agents.
-
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.

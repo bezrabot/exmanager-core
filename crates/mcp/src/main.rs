@@ -6,8 +6,8 @@ use std::io;
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
-const USAGE: &str = "usage: exmanager-mcp serve --data FOLDER [--port N] [--cimd HTTPS-URL] | \\
-                     invite PERSON-ID [--ttl SECONDS] | revoke PERSON-ID; \\
+const USAGE: &str = "usage: exmanager-mcp serve --data FOLDER [--port N] [--cimd HTTPS-URL] | \
+                     invite PERSON-ID [--ttl SECONDS] | revoke PERSON-ID; \
                      all require --auth-dir DIR --issuer ORIGIN";
 
 enum Command {

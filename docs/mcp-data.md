@@ -24,7 +24,8 @@ A missing vault does not stop shared reads or another person’s private work.
 Writing a shared matter needs both the editor’s vault (the undo index)
 and the watcher’s vault (the actual history). The editor’s index contains
 no matter text. No revision, pending write, or private publication is
-stored in `shared`. An older standalone store with `shared/.history` must\nbe migrated into authorized vaults before serving; MCP refuses it. Keep vaults and the server data root accessible only
+stored in `shared`. An older standalone store with `shared/.history` must
+be migrated into authorized vaults before serving; MCP refuses it. Keep vaults and the server data root accessible only
 to the service/authorized local operators, not to HTTP clients.
 
 Share or unshare using `change_matter`, not by editing the watcher or
@@ -34,7 +35,8 @@ one. Recovery resumes after either step; if the vault is closed the move
 waits for it to reopen. If a hand edit conflicts during recovery, the
 prepared version remains readable in the vault’s history. Do not remove
 history files to fix a conflict. A hand edit of other fields is visible
-on the next request. Pass `revision` from `read_matter` as `if_revision`\nto `change_matter` to refuse changes based on a stale read. Exact bytes are compared again before writing;
+on the next request. Pass `revision` from `read_matter` as `if_revision`
+to `change_matter` to refuse changes based on a stale read. Exact bytes are compared again before writing;
 editors that need exclusion through the final atomic rename must
 cooperate with the data root’s `.mcp-lock`.
 

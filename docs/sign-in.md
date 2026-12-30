@@ -12,7 +12,7 @@ nor the visibility of a matter. Matter records and undo live in the [data folder
 ```sh
 install -d -m 700 "$HOME/.local/state/exmanager/auth"
 cargo run -p exmanager-mcp -- serve \
-  --data "$HOME/.local/state/exmanager/data" \\
+  --data "$HOME/.local/state/exmanager/data" \
   --auth-dir "$HOME/.local/state/exmanager/auth" --issuer http://127.0.0.1:8730
 ```
 
