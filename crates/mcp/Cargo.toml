@@ -8,7 +8,16 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+getrandom = "0.4"
+oxide-auth = "0.6.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.39", features = ["bundled"] }
+sha2 = "0.10"
+subtle = "2"
+url = "2"
 exmanager-core = { path = "../core" }
 http = "1"
 rmcp = { version = "3.17.1", features = ["server", "macros", "transport-streamable-http-server"] }
@@ -19,7 +28,7 @@ tokio-util = "0.7"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tempfile = "3"
 
 [lints]
 workspace = true

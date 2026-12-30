@@ -1,8 +1,8 @@
 //! Persistent, single-writer occasions in the same folder as matter files.
 //!
 //! Each claim reads the current standing, applies the pure core decision, and
-//! publishes the new standing while holding the folder history lock. The
-//! journal therefore serializes cooperating threads and processes alike.
+//! publishes the new standing while holding the folder history lock, which
+//! serializes cooperating threads and processes alike.
 
 use crate::StoreError;
 use crate::store::{History, read_text};
@@ -20,7 +20,8 @@ type Result<T> = std::result::Result<T, StoreError>;
 /// The durable store for occasions belonging to one authorized matter folder.
 ///
 /// Occasion files are hidden JSON files in the folder. Matter Markdown files
-/// and occasion files share `.history`, its lock, and its undo sequence.
+/// and occasion files share the lock in `.history`; undo never takes back an
+/// occasion, or the same person would hear the same thing twice.
 #[derive(Clone, Debug)]
 pub struct OccasionStore {
     root: PathBuf,

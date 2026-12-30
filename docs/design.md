@@ -18,7 +18,7 @@ Three: **person**, **group**, **matter**. The rest follows from links.
 | Group | Firm, department, team, or two people with shared matters; groups nest | built |
 | Employee | Has a membership in our group, from a date, as member or admin | built |
 | Counterparty | Has matters with us and no membership | built |
-| User | Any person with a sign-in; a counterparty can become one, the record stays | planned |
+| User | Any person with a sign-in; a counterparty can become one, the record stays | built (OAuth uses the existing person ID) |
 | Matter | Result, due date, source, and three roles: who does it, who needs it, who watches it | built |
 | Project | A top matter with its goal and people | planned |
 | Promise | A matter one does for another | built |
@@ -53,7 +53,7 @@ Limit: in its own chat an outer agent can write past these rules. Only the share
 
 Tools, resources and events are the whole surface; the inner loop has no other door.
 
-- *Built* (`crates/mcp`): an HTTP server on rmcp, localhost only, at `/mcp`, for 2026-07-28 and the older protocol with `initialize`. Nine tools: list and read matters, add, change (also close, move, share), split, undo the last change, people, search, finds that wait for the person's yes. Every answer passes `may_see`: a hidden matter looks like a missing one in lists, counts, search, errors, paths and waits. An answer carries a hint like "2 finds wait for the person's yes" for agents that can't subscribe. For now a person is known by a token from a file outside the repository (`--tokens FILE`, lines `TOKEN PERSON-ID`), behind the one interface `Callers`; an unknown token gets 401 and nothing else. The book is kept in memory until the storage of files is joined.
+- *Built* (`crates/mcp`): an HTTP server on rmcp, localhost only, at `/mcp`, for 2026-07-28 and the older protocol with `initialize`. Nine tools: list and read matters, add, change (also close, move, share), split, undo the last change, people, search, finds that wait for the person's yes. Every answer passes `may_see`: a hidden matter looks like a missing one in lists, counts, search, errors, paths and waits. An answer carries a hint like "2 finds wait for the person's yes" for agents that can't subscribe. A person signs in through [MCP OAuth](sign-in.md) with an administrator-issued one-time invitation tied to their person ID. `Callers` checks each bearer token; an invalid token gets a 401 discovery challenge and no private data. The book is kept in memory until the storage of files is joined.
 - One public HTTPS address, own sign-in for everyone (OAuth). It speaks 2026-07-28 and the older protocol: old clients get all tools, new ones events as well.
 - Events use the extension `io.modelcontextprotocol/events`: new matter, due today, somebody answered, call transcribed. An event carries an id and a reason, no text. ChatGPT accepts webhook delivery only; FastAgent polls or streams.
 - Works alone. UserIO adds messengers, mail and calls; BezHands adds the person's own machine; agent-herder takes work for agents, and the matter keeps a link to it.

@@ -3,7 +3,8 @@
 //! the book and the way back in memory.
 
 use crate::book::{self, Book, Change, Edit, NewMatter, Refusal};
-use crate::callers::Callers;
+use crate::callers::{Callers, OAuth};
+use crate::oauth::{self, SCOPE};
 use crate::views::{self, Filter};
 use axum::extract::{Request, State};
 use axum::middleware::{Next, from_fn_with_state};
@@ -12,7 +13,11 @@ use exmanager_core::people::PersonId;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::model::{
+    CallToolResult, ContentBlock, Implementation, ListToolsResult, MetaObject,
+    PaginatedRequestParams, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
@@ -374,6 +379,35 @@ impl ExManager {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for ExManager {
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        rmcp::handler::server::common::reject_cursor(request.as_ref())?;
+        let mut tools = self.tool_router.list_all();
+        for tool in &mut tools {
+            tool.meta
+                .get_or_insert_with(|| MetaObject(serde_json::Map::new()))
+                .0
+                .insert(
+                    "securitySchemes".into(),
+                    serde_json::json!([{"type":"oauth2","scopes":[SCOPE]}]),
+                );
+        }
+        let supports_cache_hints = context
+            .protocol_version()
+            .is_some_and(|version| version >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        Ok(ListToolsResult {
+            result_type: Some(rmcp::model::ResultType::COMPLETE),
+            tools,
+            meta: None,
+            next_cursor: None,
+            ttl_ms: supports_cache_hints.then_some(0),
+            cache_scope: supports_cache_hints.then_some(rmcp::model::CacheScope::Public),
+        })
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("exmanager", env!("CARGO_PKG_VERSION")))
@@ -386,20 +420,39 @@ impl ServerHandler for ExManager {
 
 /// Lets a request in only when [`Callers`] knows who sends it.
 async fn gate(
-    State(callers): State<Arc<dyn Callers>>,
+    State((callers, challenge)): State<(Arc<dyn Callers>, http::HeaderValue)>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    match callers.who(request.headers()) {
+    let authorization = request.headers().contains_key(http::header::AUTHORIZATION);
+    let headers = request.headers().clone();
+    let person = tokio::task::spawn_blocking(move || callers.who(&headers))
+        .await
+        .ok()
+        .flatten();
+    match person {
         Some(person) => {
+            request.headers_mut().remove(http::header::AUTHORIZATION);
+            request.headers_mut().remove(http::header::COOKIE);
             request.extensions_mut().insert(Caller(person));
             next.run(request).await
         }
-        None => (
-            http::StatusCode::UNAUTHORIZED,
-            [(http::header::WWW_AUTHENTICATE, "Bearer")],
-        )
-            .into_response(),
+        None => {
+            let challenge = if authorization {
+                http::HeaderValue::from_str(&format!(
+                    "{}, error=\"invalid_token\"",
+                    challenge.to_str().unwrap_or("Bearer"),
+                ))
+                .unwrap_or(challenge)
+            } else {
+                challenge
+            };
+            (
+                http::StatusCode::UNAUTHORIZED,
+                [(http::header::WWW_AUTHENTICATE, challenge)],
+            )
+                .into_response()
+        }
     }
 }
 
@@ -408,9 +461,32 @@ async fn gate(
 pub async fn serve(
     listener: TcpListener,
     book: Book,
-    callers: Arc<dyn Callers>,
+    oauth: OAuth,
     stop: CancellationToken,
 ) -> std::io::Result<()> {
+    if !listener.local_addr()?.ip().is_loopback() {
+        return Err(std::io::Error::other("MCP must listen on loopback"));
+    }
+    let router = mcp_router(
+        book,
+        Arc::new(oauth.clone()),
+        oauth.challenge(),
+        stop.child_token(),
+    )
+    .merge(oauth::http::routes(oauth));
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move { stop.cancelled_owned().await })
+        .await
+}
+
+/// Compose the protected MCP transport with a caller resolver. Tests use
+/// invented callers here; the binary always uses OAuth.
+pub fn mcp_router(
+    book: Book,
+    callers: Arc<dyn Callers>,
+    challenge: http::HeaderValue,
+    stop: CancellationToken,
+) -> axum::Router {
     let server = ExManager::new(book);
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
@@ -419,10 +495,7 @@ pub async fn serve(
         .with_cancellation_token(stop.child_token());
     let service: StreamableHttpService<ExManager, LocalSessionManager> =
         StreamableHttpService::new(move || Ok(server.clone()), Default::default(), config);
-    let router = axum::Router::new()
+    axum::Router::new()
         .route_service("/mcp", service)
-        .layer(from_fn_with_state(callers, gate));
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move { stop.cancelled_owned().await })
-        .await
+        .layer(from_fn_with_state((callers, challenge), gate))
 }
