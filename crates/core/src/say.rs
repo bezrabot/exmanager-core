@@ -130,25 +130,16 @@ fn occasion(matter: &MatterId, reason: String) -> Occasion {
     }
 }
 
-/// An answer came on one of the letters to the doer of this matter.
+/// A letter of this matter to the very person waited for got an answer.
 fn answered(input: &Input, matter: &Matter) -> Option<String> {
-    let waits = matter
-        .waits_for
-        .iter()
-        .any(|wait| matches!(wait, Wait::AnswerFrom(_)));
-    if !waits {
-        return None;
-    }
     input.standings.iter().find_map(|(occasion, standing)| {
         let asked = occasion.matter == matter.id && occasion.reason.starts_with("ask:");
-        let has_answer = matches!(
+        let from_awaited = matches!(
             standing,
-            Standing::Said {
-                answer: Some(_),
-                ..
-            }
+            Standing::Said { to, answer: Some(_), .. }
+                if matter.waits_for.contains(&Wait::AnswerFrom(to.clone()))
         );
-        (asked && has_answer).then(|| occasion.reason.clone())
+        (asked && from_awaited).then(|| occasion.reason.clone())
     })
 }
 
@@ -185,7 +176,7 @@ fn candidates(
             let theirs = settings_of(doer);
             let outside = is_external(input.directory, matter, input.home, input.now);
             let asks_now = input.now >= due - theirs.ask_before;
-            if outside && asks_now && may_see(matter, doer) {
+            if outside && asks_now {
                 let known = input.contacts.written.contains(doer)
                     && input
                         .contacts
@@ -223,7 +214,9 @@ pub fn what_to_say_now(input: &Input) -> Vec<Say> {
         for say in candidates(input, matter, &settings_of) {
             let stored = input.standings.get(&say.occasion);
             let free = matches!(claim(stored, input.agent, input.now), Decision::Speak(_));
-            let may = may_see(matter, &say.to);
+            // An outside doer is asked about their own promise whether or not
+            // they may see the matter; the letter carries no more than that.
+            let may = say.kind == Kind::Ask || may_see(matter, &say.to);
             if free && may {
                 by_person.entry(say.to.clone()).or_default().push(say);
             }
@@ -435,6 +428,7 @@ mod tests {
                 say.occasion.clone(),
                 Standing::Said {
                     by: AgentId("inner".into()),
+                    to: say.to.clone(),
                     text: "x".into(),
                     answer: None,
                 },
@@ -485,6 +479,7 @@ mod tests {
             ask,
             Standing::Said {
                 by: AgentId("dot".into()),
+                to: person("peter"),
                 text: "x".into(),
                 answer: Some("Monday".into()),
             },
@@ -496,8 +491,50 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_of_somebody_else_does_not_wake_the_watcher() {
+        let mut m = matter("act", Some(NOON + 20 * DAY_MS));
+        m.waits_for = vec![Wait::AnswerFrom(person("peter"))];
+        let mut w = world(vec![m]);
+        w.standings.insert(
+            Occasion {
+                matter: MatterId("act".into()),
+                reason: "ask:2027-01-19".into(),
+            },
+            Standing::Said {
+                by: AgentId("dot".into()),
+                to: person("carol"),
+                text: "x".into(),
+                answer: Some("Monday".into()),
+            },
+        );
+        assert!(run(&w).is_empty());
+    }
+
+    #[test]
+    fn a_private_matter_still_asks_its_outside_doer_and_nobody_else() {
+        let mut m = matter("act", Some(NOON + H));
+        m.viewers.clear();
+        let mut w = world(vec![m]);
+        w.directory = directory(None);
+        let got = view(&run(&w));
+        assert_eq!(
+            got,
+            vec![
+                row("anna", "act", Kind::DueToday, false),
+                row("peter", "act", Kind::Ask, true),
+            ]
+        );
+        // The same matter says nothing to a person who is neither watcher nor
+        // outside doer, whoever else may not see it.
+        w.matters[0].doer = Party::Person(person("boss"));
+        let got = view(&run(&w));
+        assert_eq!(got, vec![row("anna", "act", Kind::DueToday, false)]);
+    }
+
+    #[test]
     fn private_matters_go_only_to_those_who_may_see_them() {
         let mut m = matter("act", Some(NOON + H));
+        m.doer = Party::Person(person("boss")); // one of us, so never "asked"
         m.viewers.clear();
         assert_eq!(
             view(&run(&world(vec![m]))),
@@ -506,6 +543,7 @@ mod tests {
         // A watcher who is not the addressee of anything else stays untouched too.
         let mut other = matter("boss-act", Some(NOON + H));
         other.watcher = person("boss");
+        other.doer = Party::Person(person("anna"));
         other.viewers.clear();
         let got = view(&run(&world(vec![other])));
         assert_eq!(got, vec![row("boss", "boss-act", Kind::DueToday, false)]);

@@ -4,6 +4,7 @@
 
 use crate::Millis;
 use crate::matters::MatterId;
+use crate::people::PersonId;
 
 /// A claim without a message frees the occasion after this time.
 pub const CLAIM_TTL_MS: Millis = 5 * 60 * 1000;
@@ -26,6 +27,8 @@ pub enum Standing {
     },
     Said {
         by: AgentId,
+        /// Who it was said to: only their answer counts as the answer.
+        to: PersonId,
         text: String,
         answer: Option<String>,
     },
@@ -103,6 +106,7 @@ mod tests {
     fn what_was_said_is_never_said_again_and_shows_the_answer() {
         let said = Standing::Said {
             by: agent("dot"),
+            to: PersonId("peter".into()),
             text: "The act is due today".into(),
             answer: Some("On Monday".into()),
         };
