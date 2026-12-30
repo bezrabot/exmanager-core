@@ -1,0 +1,56 @@
+name: Private folder trial
+
+on:
+  pull_request:
+    paths: ['trial/private-folder/**', '.github/workflows/private-folder-trial.yml']
+  push:
+    branches: [main]
+    paths: ['trial/private-folder/**', '.github/workflows/private-folder-trial.yml']
+  workflow_dispatch:
+    inputs:
+      separation:
+        description: 'on: trial plus the negative control; off: only the switched-off run, which must go red'
+        type: choice
+        options: ['on', 'off']
+        default: 'on'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pft-${{ github.ref }}-${{ inputs.separation || 'on' }}
+  cancel-in-progress: true
+
+jobs:
+  trial:
+    # A throwaway runner: the trial creates users, a loop disk and namespaces.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fuse3 ripgrep >/dev/null
+      - name: Separation on, every check must pass
+        if: inputs.separation != 'off'
+        run: sudo --preserve-env=GITHUB_STEP_SUMMARY trial/private-folder/run.sh on "$RUNNER_TEMP/on"
+      - name: Negative control, separation off must fail
+        if: inputs.separation != 'off'
+        run: |
+          if sudo --preserve-env=GITHUB_STEP_SUMMARY PERF=0 trial/private-folder/run.sh off "$RUNNER_TEMP/off"; then
+            echo "::error::separation switched off and every check still passed: the checks are blind"
+            exit 1
+          fi
+          grep -P '\tfail\t' "$RUNNER_TEMP/off/results.tsv"
+      - name: Separation off only (shows the job red)
+        if: inputs.separation == 'off'
+        run: sudo --preserve-env=GITHUB_STEP_SUMMARY PERF=0 trial/private-folder/run.sh off "$RUNNER_TEMP/off"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-folder-trial-results
+          path: |
+            ${{ runner.temp }}/on/results.*
+            ${{ runner.temp }}/off/results.*
+          if-no-files-found: ignore
