@@ -39,11 +39,22 @@ async fn mcp(http: &Client, url: &str, token: &str, method: &str, mut params: Va
 
 #[tokio::test]
 async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let dir = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
         .unwrap();
+    let person = PersonId("invented-account".into());
+    let data = dir.path().join("data");
+    let files = Files::open(&data).unwrap();
+    let vault = data.join("private").join(&person.0);
+    for folder in ["matters", "finds"] {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(vault.join(folder))
+            .unwrap();
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
     let oauth = OAuth::open(dir.path(), &issuer, &[]).unwrap();
@@ -66,12 +77,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
     let stop = CancellationToken::new();
-    let server = tokio::spawn(server::serve(
-        listener,
-        Files::open(dir.path().join("data").as_path()).unwrap(),
-        oauth.clone(),
-        stop.clone(),
-    ));
+    let server = tokio::spawn(server::serve(listener, files, oauth.clone(), stop.clone()));
     let http = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -120,7 +126,6 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
     );
     let client = json_body(register(CALLBACK).await.unwrap(), StatusCode::CREATED).await;
     let client = client["client_id"].as_str().unwrap();
-    let person = PersonId("invented-account".into());
     let invitation = admin(&["invite", &person.0]);
     let old = admin(&["invite", &person.0, "--ttl", "0"]);
     let invite = Url::parse(&invitation).unwrap();
@@ -266,6 +271,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         StatusCode::OK,
     )
     .await;
+    assert_ne!(added["result"]["isError"].as_bool(), Some(true), "{added}");
     let matter: Value =
         serde_json::from_str(added["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(matter["changed"][0]["watcher"], "invented-account");
