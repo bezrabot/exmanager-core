@@ -341,7 +341,11 @@ async fn work(url: &str, who: &str, protocol: Protocol, first: bool) -> Vec<Stri
     let (found, _, _) = c.tool("search", json!({"text": "secret"})).await;
     let marker = format!("{who}-secret");
     assert!(
-        ids(&found).iter().all(|id| id.starts_with(&marker)),
+        found["matters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["title"].as_str().unwrap().to_lowercase().starts_with(who)),
         "{found}"
     );
     assert!(!ids(&found).is_empty());
