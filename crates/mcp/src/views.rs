@@ -18,6 +18,8 @@ pub struct Step {
 pub struct MatterView {
     pub id: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub state: &'static str,
     /// The visible matters above it, the top first. A hidden one ends the path.
     pub path: Vec<Step>,
@@ -102,6 +104,12 @@ pub fn view(book: &Book, caller: &PersonId, matter: &Matter) -> MatterView {
     MatterView {
         id: matter.id.0.clone(),
         title: matter.title.clone(),
+        warning: match &matter.doer {
+            Party::Person(person) if !may_see(matter, person) => {
+                Some(format!("{} does not see this matter; share it?", person.0))
+            }
+            _ => None,
+        },
         state: state_name(matter.state),
         path: path(book, caller, matter),
         open_sub_matters: visible(book, caller)

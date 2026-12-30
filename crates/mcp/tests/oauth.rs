@@ -1,6 +1,6 @@
 //! An invented client takes the same HTTP route as a connector.
 use exmanager_core::people::PersonId;
-use exmanager_mcp::{book::Book, callers::OAuth, server};
+use exmanager_mcp::{callers::OAuth, files::Files, server};
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -68,7 +68,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
     let stop = CancellationToken::new();
     let server = tokio::spawn(server::serve(
         listener,
-        Book::default(),
+        Files::open(dir.path().join("data").as_path()).unwrap(),
         oauth.clone(),
         stop.clone(),
     ));

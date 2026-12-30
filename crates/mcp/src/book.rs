@@ -6,11 +6,12 @@
 use exmanager_core::Millis;
 use exmanager_core::matters::{Matter, MatterId, Party, State, may_see};
 use exmanager_core::people::{Directory, PersonId};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// Something found in a chat or a call that waits for the person's yes before
 /// it becomes a matter. A find belongs to one person and only they see it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Find {
     pub id: String,
     pub person: PersonId,
@@ -19,6 +20,12 @@ pub struct Find {
     pub found_at: Millis,
     /// `None` while it waits, then the person's yes or no.
     pub answer: Option<bool>,
+}
+
+impl matters_in_files::Record for Find {
+    fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -299,6 +306,7 @@ pub fn apply(book: &mut Book, edit: &Edit) {
     }
 }
 
+#[cfg(test)]
 /// The way back from an edit, if nobody changed its records since. A matter
 /// that was new is closed as dropped rather than deleted, so nothing is lost.
 pub fn undo(book: &Book, edit: &Edit) -> Result<Edit, Refusal> {

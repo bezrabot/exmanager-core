@@ -1,11 +1,12 @@
 //! Markdown records with YAML front matter. Give each [`Store`] a folder
 //! already authorized for its caller; this crate does not grant access.
 
+pub mod batch;
 mod occasions;
 mod store;
 
-pub use occasions::OccasionStore;
-pub use store::{Committed, Load, LoadIssue, SetAside, Snapshot, Store, StoreError};
+pub use occasions::{OccasionStore, Reported};
+pub use store::{Committed, Load, LoadIssue, SetAside, Snapshot, Store, StoreError, file_name};
 
 use exmanager_core::matters::Matter;
 use exmanager_core::people::{Group, Person};

@@ -1,13 +1,14 @@
 //! Local OAuth administrator and the loopback HTTP server.
 
 use exmanager_core::people::PersonId;
-use exmanager_mcp::{book::Book, callers::OAuth};
+use exmanager_mcp::{callers::OAuth, files::Files};
 use std::io;
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
-const USAGE: &str = "usage: exmanager-mcp serve | invite PERSON-ID | revoke PERSON-ID \
-                     --auth-dir DIR --issuer ORIGIN [--port N] [--ttl SECONDS] [--cimd HTTPS-URL]";
+const USAGE: &str = "usage: exmanager-mcp serve --data FOLDER [--port N] [--cimd HTTPS-URL] | \\
+                     invite PERSON-ID [--ttl SECONDS] | revoke PERSON-ID; \\
+                     all require --auth-dir DIR --issuer ORIGIN";
 
 enum Command {
     Serve,
@@ -19,6 +20,7 @@ struct Args {
     command: Command,
     dir: String,
     issuer: String,
+    data: Option<String>,
     port: u16,
     ttl: u32,
     cimd: Vec<String>,
@@ -32,12 +34,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Args> {
         _ => return None,
     };
     let (mut dir, mut issuer, mut port, mut ttl) = (None, None, None, None);
+    let mut data = None;
     let mut cimd = Vec::new();
     while let Some(flag) = args.next() {
         let value = args.next()?;
         match flag.as_str() {
             "--auth-dir" if dir.is_none() => dir = Some(value),
             "--issuer" if issuer.is_none() => issuer = Some(value),
+            "--data" if matches!(command, Command::Serve) && data.is_none() => data = Some(value),
             "--port" if matches!(command, Command::Serve) && port.is_none() => {
                 port = Some(value.parse().ok()?)
             }
@@ -48,10 +52,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Args> {
             _ => return None,
         }
     }
+    if matches!(command, Command::Serve) && data.is_none() {
+        return None;
+    }
     Some(Args {
         command,
         dir: dir?,
         issuer: issuer?,
+        data,
         port: port.unwrap_or(8730),
         ttl: ttl.unwrap_or(3600),
         cimd,
@@ -69,6 +77,11 @@ async fn main() -> io::Result<()> {
         }
         Command::Revoke(person) => oauth.revoke(&person),
         Command::Serve => {
+            let data = args
+                .data
+                .as_deref()
+                .ok_or_else(|| io::Error::other(USAGE))?;
+            let files = Files::open(Path::new(data))?;
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", args.port)).await?;
             eprintln!("ExManager MCP on http://{}/mcp", listener.local_addr()?);
             let stop = CancellationToken::new();
@@ -77,7 +90,7 @@ async fn main() -> io::Result<()> {
                 let _ = tokio::signal::ctrl_c().await;
                 on_signal.cancel();
             });
-            exmanager_mcp::server::serve(listener, Book::default(), oauth, stop).await
+            exmanager_mcp::server::serve(listener, files, oauth, stop).await
         }
     }
 }
@@ -93,9 +106,12 @@ mod tests {
             parse("invite account --issuer http://localhost --auth-dir /tmp/auth").unwrap();
         assert!(matches!(invitation.command, Command::Invite(PersonId(id)) if id == "account"));
         assert_eq!(invitation.ttl, 3600);
-        let serve =
-            parse("serve --issuer http://localhost --auth-dir /tmp/auth --port 42").unwrap();
+        let serve = parse(
+            "serve --issuer http://localhost --auth-dir /tmp/auth --data /tmp/data --port 42",
+        )
+        .unwrap();
         assert_eq!(serve.port, 42);
+        assert!(parse("serve --issuer http://localhost --auth-dir /tmp/auth").is_none());
         assert!(
             parse("revoke account --issuer http://localhost --auth-dir /tmp/auth --ttl 1")
                 .is_none()

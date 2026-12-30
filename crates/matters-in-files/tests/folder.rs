@@ -118,3 +118,35 @@ fn hand_edited_pending_change_is_reported_and_all_writes_resume() {
     assert!(store.undo_last().unwrap().applied);
     assert!(!folder.path().join("case-9.md").exists());
 }
+
+#[test]
+fn load_reports_set_aside_and_undo_does_not_apply_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::<Matter>::new(folder.path());
+    store.create(&Document::new(case_matter())).unwrap();
+    let path = folder.path().join("case-7.md");
+    let before = fs::read_to_string(&path).unwrap();
+    let after = before.replace("First result", "Interrupted result");
+    let pending = serde_json::json!({"file": "case-7.md", "before": before, "after": after});
+    fs::write(
+        folder.path().join(".history/pending.json"),
+        pending.to_string(),
+    )
+    .unwrap();
+    fs::write(&path, after.replace("Interrupted result", "Hand edit")).unwrap();
+
+    let load = store.load().unwrap();
+    let report = load.set_aside.unwrap();
+    assert_eq!(report.file, path);
+    assert_eq!(report.kept_at.file_name().unwrap(), "2.set-aside.json");
+    assert!(matches!(store.undo_last(), Err(StoreError::Conflict(_))));
+    // Later successful changes can be undone, but the interrupted one cannot.
+    store
+        .create(&Document::new(Matter {
+            id: MatterId("later".into()),
+            ..case_matter()
+        }))
+        .unwrap();
+    assert!(store.undo_last().unwrap().applied);
+    assert!(fs::read_to_string(path).unwrap().contains("Hand edit"));
+}
