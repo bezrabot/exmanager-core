@@ -6,7 +6,7 @@ resolver = "3"
 edition = "2024"
 rust-version = "1.96"
 license = "AGPL-3.0-only"
-repository = "https://github.com/megamen32/exmanager-core"
+repository = "https://github.com/bezrabot/exmanager-core"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

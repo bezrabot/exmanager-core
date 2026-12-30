@@ -13,7 +13,7 @@ Start with [docs/design.md](docs/design.md) (what we build and why) and [WISHES.
 - **Nothing goes to a real person outside without a yes.** The watcher of a matter confirms the first letter to a new counterparty; only they can allow later ones for good.
 - **Nobody sees another person's private matters**, administrators and the server's owner included. Every new record is private until its owner shares it.
 - **Keep it small.** The previous ExManager sank in its size: 189 tools and about 80,000 lines without tests. A new ability is added only when the one before it is used every day. What an agent can do through its own tools is not built here.
-- **No secrets, names, addresses or real conversations in the repository**, tests and issues included: it is meant to become public. Test data is invented.
+- **No secrets, names, addresses or real conversations in the repository**, tests and issues included: it is public. Test data is invented.
 
 ## Working
 
