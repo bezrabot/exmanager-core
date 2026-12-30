@@ -41,6 +41,7 @@ struct Shared {
 pub struct ExManager {
     shared: Arc<Mutex<Shared>>,
     tool_router: ToolRouter<Self>,
+    callers: Option<Arc<dyn Callers>>,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -136,7 +137,14 @@ impl ExManager {
                 journal: Vec::new(),
             })),
             tool_router: Self::tool_router(),
+            callers: None,
         }
+    }
+
+    /// Lets the `invite_another_app` tool make sign-in links.
+    pub fn with_callers(mut self, callers: Arc<dyn Callers>) -> Self {
+        self.callers = Some(callers);
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
@@ -335,6 +343,32 @@ impl ExManager {
         Ok(Self::answer(&shared, &who, result))
     }
 
+    #[tool(
+        description = "Make a one-time sign-in link so the person can connect one more app \
+        (a second AI assistant, another device) to their own ExManager. The link is for \
+        THEM ONLY: show it to this person alone, never put it in a shared place, a file, \
+        another tool or a message to anyone else, and tell them it works once for an hour."
+    )]
+    async fn invite_another_app(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let who = caller(&parts)?;
+        let callers = self.callers.clone();
+        let link = tokio::task::spawn_blocking(move || callers?.invite_self(&who))
+            .await
+            .ok()
+            .flatten();
+        Ok(match link {
+            Some(link) => CallToolResult::success(vec![ContentBlock::text(
+                serde_json::json!({ "link": link, "valid_for_seconds": 3600 }).to_string(),
+            )]),
+            None => CallToolResult::error(vec![ContentBlock::text(
+                "A sign-in link cannot be made now. Ask the administrator.",
+            )]),
+        })
+    }
+
     #[tool(description = "The people the person meets: their groups and the matters they see.")]
     async fn people(
         &self,
@@ -487,7 +521,7 @@ pub fn mcp_router(
     challenge: http::HeaderValue,
     stop: CancellationToken,
 ) -> axum::Router {
-    let server = ExManager::new(book);
+    let server = ExManager::new(book).with_callers(callers.clone());
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)

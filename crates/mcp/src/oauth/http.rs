@@ -232,7 +232,7 @@ async fn authorize(oauth: OAuth, fields: Fields, submit: Option<&HeaderMap>) -> 
             if has_code(&response) {
                 Store::consume_invitation(tx, &key, current)?;
                 if is_cimd {
-                    Store::register(tx, &id, &client)?;
+                    Store::register(tx, &id, &client, current, true)?;
                 }
             }
             Ok(Some(response))

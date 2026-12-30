@@ -289,14 +289,37 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
             .status(),
         200
     );
-    // Replaying the old refresh token ends that grant family.
-    assert_eq!(refresh(refresh_token).await.unwrap().status(), 400);
+    // A repeat right after (a lost answer, a second window) still works.
+    let repeated = json_body(refresh(refresh_token).await.unwrap(), StatusCode::OK).await;
     assert_eq!(
-        mcp(&http, &resource, next_access, "tools/list", json!({}))
-            .await
-            .status(),
-        401
+        mcp(
+            &http,
+            &resource,
+            repeated["access_token"].as_str().unwrap(),
+            "tools/list",
+            json!({})
+        )
+        .await
+        .status(),
+        200
     );
+    // The person invites one more app of their own, without the administrator.
+    let own = json_body(
+        mcp(
+            &http,
+            &resource,
+            repeated["access_token"].as_str().unwrap(),
+            "tools/call",
+            json!({"name":"invite_another_app","arguments":{}}),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let own: Value =
+        serde_json::from_str(own["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let own = own["link"].as_str().unwrap().to_owned();
+    assert!(own.starts_with(&format!("{issuer}/signin#")));
 
     let last = code(consent(&admin(&["invite", &person.0])).await.unwrap());
     let tokens = json_body(
@@ -338,6 +361,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         400
     );
     assert_eq!(consent(&pending).await.unwrap().status(), 400);
+    assert_eq!(consent(&own).await.unwrap().status(), 400);
     assert_eq!(
         exchange(&outstanding, VERIFIER, &resource)
             .await

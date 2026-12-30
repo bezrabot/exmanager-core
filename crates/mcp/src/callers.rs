@@ -7,6 +7,12 @@ pub use crate::oauth::OAuth;
 pub trait Callers: Send + Sync + 'static {
     /// The person behind a request, or `None`: such a request gets nothing.
     fn who(&self, headers: &HeaderMap) -> Option<PersonId>;
+
+    /// A one-time sign-in link for the signed-in person themselves, if this
+    /// resolver can make one.
+    fn invite_self(&self, _who: &PersonId) -> Option<String> {
+        None
+    }
 }
 
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {

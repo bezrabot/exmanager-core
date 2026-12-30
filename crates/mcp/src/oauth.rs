@@ -19,6 +19,8 @@ use url::{Host, Url};
 
 pub(crate) const SCOPE: &str = "mcp";
 const RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resource/mcp";
+/// A self-made invitation lives one hour, like the administrator's default.
+const SELF_INVITE_SECONDS: u32 = 3600;
 const SERVER_METADATA: &str = "/.well-known/oauth-authorization-server";
 
 #[derive(Clone)]
@@ -113,6 +115,10 @@ impl OAuth {
 }
 
 impl Callers for OAuth {
+    fn invite_self(&self, who: &PersonId) -> Option<String> {
+        self.invite(who, SELF_INVITE_SECONDS).ok()
+    }
+
     fn who(&self, headers: &HeaderMap) -> Option<PersonId> {
         let token = bearer(headers).filter(|v| valid_secret(v))?;
         let conn = self.0.store.connection().ok()?;
@@ -220,6 +226,24 @@ mod tests {
         ] {
             assert!(!valid_cimd_url(other), "{other}");
         }
+    }
+
+    #[test]
+    fn one_can_invite_oneself_and_revoke_ends_that_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let oauth = OAuth::open(dir.path(), "http://127.0.0.1:1", &[]).unwrap();
+        let me = PersonId("invented-account".into());
+        let link = oauth.invite_self(&me).expect("a link");
+        let key = link.strip_prefix("http://127.0.0.1:1/signin#").unwrap();
+        let conn = oauth.0.store.connection().unwrap();
+        let owner = Store::owner(&conn, key, "invite", now()).unwrap();
+        assert_eq!(owner.as_deref(), Some("invented-account"));
+        oauth.revoke(&me).unwrap();
+        assert_eq!(Store::owner(&conn, key, "invite", now()).unwrap(), None);
     }
 
     #[test]
