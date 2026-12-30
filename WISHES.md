@@ -11,7 +11,7 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 7. A simple page and lists closed by a tap, two views (by project, who waits for whom), matters kept in files that sync both ways.
 8. Calls count too: transcripts of meetings become matters.
 9. Everything ExManager has is offered over MCP. It runs an inner loop of its own on a cheaper model, and any outer agent (a ChatGPT Dot, Claude) can work on top in the same way, both at once.
-10. A friend pastes one HTTP address into their ordinary Claude Desktop and has an ExManager of their own. On 30 December 2026 the owner confirmed invitation-only MCP sign-in without passwords or an outside identity provider, with immediate access revocation and support for other MCP clients.
+10. A friend pastes one HTTP address into their ordinary Claude Desktop and has an ExManager of their own.
 11. The agent loop is replaceable.
 12. Spending is visible per person and per matter, with limits. People may bring their own models.
 13. Private data is encrypted and still searchable for its owner.
