@@ -10,6 +10,7 @@ open mount, not beneath a closed mount point:
 FOLDER/
   private/INVENTED-ID/matters/  # the watcher's private Markdown records
   private/INVENTED-ID/finds/    # that person's Markdown finds
+  private/INVENTED-ID/recordings/ # original voice bytes and source links
   private/INVENTED-ID/.history/ # private write intents and undo history
   shared/                     # only the current files of matters with viewers
   directory/people/           # person Markdown records
@@ -49,3 +50,51 @@ record the sent message; use `action=answered` with `to` (the addressee
 who replied) and `text` to record the first reply. All actions require
 visibility of the matter. The records stay in the signed-in person’s
 vault and are not undone with matter edits.
+
+## Voice intake
+
+A trusted local importer can deliver an OGG/Opus message for an already
+provisioned person without exposing an upload route. The importer must
+resolve the person ID from its authenticated account mapping, not from
+the message, and must have permission to send that person's recording
+to the configured transcription service. A later Telegram connection
+can hand off the downloaded bytes and a stable, credential-free message
+link using this same command. Do not let remote users invoke it on the
+server. Stage any temporary download in the person's vault, not in
+`shared/`.
+
+```sh
+exmanager-mcp voice-intake INVENTED-ID --data /path/to/data \
+  --source 'https://voice.invalid/messages/123' \
+  --recording /path/to/authorized-download.ogg \
+  --transcription-base https://transcription.invalid/v1 --model MODEL \
+  --key-file /path/to/private-key-file --timeout-seconds 30 --max-bytes 8388608
+```
+
+All transcription settings are explicit; the command reads the key from
+the specified file, never from a key value on the command line. Use a
+trusted HTTPS transcription endpoint (HTTP is useful for a local test).
+An empty upload or one above the size limit is rejected before storing
+it. A source must be an HTTP(S) link without credentials; supply the
+same exact link on every delivery.
+
+The original is never transcoded or placed in `shared/`. Inside the
+person's open vault, `recordings/voice-…/` holds `recording.ogg` and
+`source`. Both files are published together before transcription.
+If the command was interrupted before publishing, run it again with
+`--recording`; it replaces any unfinished staging directory for that
+source. After publication you can retry without `--recording` even
+after a restart; a redelivery never replaces the stored audio. A failed
+or blank transcription exits with an error and keeps the original; no
+find or matter is created. Successful transcription creates one private
+find; only the person's yes through `finds` makes a matter. A repeated
+delivery of a source that already has a find is a no-op, even if the
+person has answered it. Concurrent deliveries may both call the
+transcription service, but they cannot publish two finds for one source
+in a vault.
+
+To take back the find, use the owner's usual `undo_last` (after newer
+changes have been undone). This retains the original for retry. To also
+take the recording out of intake, pause deliveries and move its entire
+entry directory to an archive inside the same vault. Move it back to
+restore it. No recording download is exposed through MCP.

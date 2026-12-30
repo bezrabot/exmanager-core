@@ -3,13 +3,10 @@
 //! the book and the way back in the authorized file folders.
 
 use crate::book::{self, Book, Change, Edit, NewMatter, Refusal};
-use crate::callers::{Callers, OAuth};
+use crate::callers::Callers;
 use crate::files::{Files, OccasionAction, Opened};
-use crate::oauth::{self, SCOPE};
+use crate::oauth::SCOPE;
 use crate::views::{self, Filter};
-use axum::extract::{Request, State};
-use axum::middleware::{Next, from_fn_with_state};
-use axum::response::{IntoResponse, Response};
 use exmanager_core::occasions::AgentId;
 use exmanager_core::people::PersonId;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -20,15 +17,15 @@ use rmcp::model::{
     PaginatedRequestParams, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{RequestContext, RoleServer};
-use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
-use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use std::sync::Arc;
-use tokio::net::TcpListener;
-use tokio_util::sync::CancellationToken;
 
-/// The person the gate let in, put into the request by [`gate`].
+mod transport;
+
+pub use transport::{mcp_router, serve};
+
+/// The person the HTTP gate let in and attached to the request.
 #[derive(Clone, Debug)]
 struct Caller(PersonId);
 
@@ -377,7 +374,7 @@ impl ExManager {
     }
 
     #[tool(
-        description = "Take back the person's last change, if nobody changed those matters since."
+        description = "Take back the person's last change, if nobody changed those records since."
     )]
     async fn undo_last(
         &self,
@@ -529,88 +526,6 @@ impl ServerHandler for ExManager {
                  Ask the person before answering a find.",
             )
     }
-}
-
-/// Lets a request in only when [`Callers`] knows who sends it.
-async fn gate(
-    State((callers, challenge)): State<(Arc<dyn Callers>, http::HeaderValue)>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    let authorization = request.headers().contains_key(http::header::AUTHORIZATION);
-    let headers = request.headers().clone();
-    let person = tokio::task::spawn_blocking(move || callers.who(&headers))
-        .await
-        .ok()
-        .flatten();
-    match person {
-        Some(person) => {
-            request.headers_mut().remove(http::header::AUTHORIZATION);
-            request.headers_mut().remove(http::header::COOKIE);
-            request.extensions_mut().insert(Caller(person));
-            next.run(request).await
-        }
-        None => {
-            let challenge = if authorization {
-                http::HeaderValue::from_str(&format!(
-                    "{}, error=\"invalid_token\"",
-                    challenge.to_str().unwrap_or("Bearer"),
-                ))
-                .unwrap_or(challenge)
-            } else {
-                challenge
-            };
-            (
-                http::StatusCode::UNAUTHORIZED,
-                [(http::header::WWW_AUTHENTICATE, challenge)],
-            )
-                .into_response()
-        }
-    }
-}
-
-/// Serve `/mcp` on `listener` until `stop` is cancelled. Both the protocol
-/// 2026-07-28 and the older ones with `initialize` are answered there.
-pub async fn serve(
-    listener: TcpListener,
-    files: Files,
-    oauth: OAuth,
-    stop: CancellationToken,
-) -> std::io::Result<()> {
-    if !listener.local_addr()?.ip().is_loopback() {
-        return Err(std::io::Error::other("MCP must listen on loopback"));
-    }
-    let router = mcp_router(
-        files,
-        Arc::new(oauth.clone()),
-        oauth.challenge(),
-        stop.child_token(),
-    )
-    .merge(oauth::http::routes(oauth));
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move { stop.cancelled_owned().await })
-        .await
-}
-
-/// Compose the protected MCP transport with a caller resolver. Tests use
-/// invented callers here; the binary always uses OAuth.
-pub fn mcp_router(
-    files: Files,
-    callers: Arc<dyn Callers>,
-    challenge: http::HeaderValue,
-    stop: CancellationToken,
-) -> axum::Router {
-    let server = ExManager::new(files).with_callers(callers.clone());
-    let config = StreamableHttpServerConfig::default()
-        .with_legacy_session_mode(false)
-        .with_json_response(true)
-        .with_sse_keep_alive(None)
-        .with_cancellation_token(stop.child_token());
-    let service: StreamableHttpService<ExManager, LocalSessionManager> =
-        StreamableHttpService::new(move || Ok(server.clone()), Default::default(), config);
-    axum::Router::new()
-        .route_service("/mcp", service)
-        .layer(from_fn_with_state((callers, challenge), gate))
 }
 
 #[cfg(test)]
