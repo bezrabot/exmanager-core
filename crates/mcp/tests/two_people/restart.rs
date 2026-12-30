@@ -203,15 +203,19 @@ async fn agents_get_each_reminder_once_across_a_restart() {
                     && tool["inputSchema"]["required"] == json!(["agent"])
             })
     );
-    for (client, case) in [
-        (&mut one, "anna-secret-top"),
-        (&mut one, "anna-secret-budget"),
-        (&mut boris, "boris-secret-top"),
+    for (client, cases) in [
+        (
+            &mut one,
+            ["anna-secret-top", "anna-secret-budget"].as_slice(),
+        ),
+        (&mut boris, ["boris-secret-top"].as_slice()),
     ] {
-        let (changed, error, _) = client
-            .tool("change_matter", json!({"id":case, "due":NOON}))
-            .await;
-        assert!(!error, "{changed}");
+        for case in cases {
+            let (changed, error, _) = client
+                .tool("change_matter", json!({"id":case, "due":NOON}))
+                .await;
+            assert!(!error, "{changed}");
+        }
     }
     let (outside, error, _) = one
         .tool(
@@ -245,7 +249,7 @@ async fn agents_get_each_reminder_once_across_a_restart() {
     assert_eq!(
         reminders
             .iter()
-            .map(|r| r["id"].as_str().unwrap())
+            .map(|r| r["id"].as_str().unwrap().to_owned())
             .collect::<BTreeSet<_>>(),
         set(&["anna-secret-top", "anna-secret-budget", outside])
     );

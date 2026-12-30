@@ -56,7 +56,7 @@ fn two_processes_have_exactly_one_speaker_for_the_same_occasion() {
 
     let folder = tempdir().unwrap();
     let executable = env::current_exe().unwrap();
-    let occasion = occasion(0);
+    let store = OccasionStore::new(folder.path());
 
     for round in 0..30 {
         let mut children = Vec::new();
@@ -86,12 +86,11 @@ fn two_processes_have_exactly_one_speaker_for_the_same_occasion() {
                 .count();
         }
         assert_eq!(speakers, 1, "round {round}");
+        assert!(matches!(
+            store.read(&occasion(round)).unwrap(),
+            Some(Standing::Claimed { .. })
+        ));
     }
-
-    assert!(matches!(
-        OccasionStore::new(folder.path()).read(&occasion).unwrap(),
-        Some(Standing::Claimed { .. })
-    ));
 }
 
 #[test]
@@ -254,8 +253,8 @@ fn process_claim_worker() {
         std::process::abort();
     }
 
-    let round = env::var("OCCASION_ROUND").unwrap().parse::<i64>().unwrap();
-    let decision = store.claim(&occasion(0), &agent, round).unwrap().value;
+    let round = env::var("OCCASION_ROUND").unwrap().parse().unwrap();
+    let decision = store.claim(&occasion(round), &agent, 0).unwrap().value;
     if matches!(decision, Decision::Speak(_)) {
         println!("OCCASION_SPEAK");
     }
