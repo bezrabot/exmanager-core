@@ -9,6 +9,7 @@ license.workspace = true
 exmanager-core = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 serde_yaml_ng = "0.10"
 tempfile = "3"
 yaml-rust2 = { version = "0.10", default-features = false }
