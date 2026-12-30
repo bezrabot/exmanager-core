@@ -30,9 +30,10 @@ struct ChatsArgs {
     forget: bool,
 }
 
-fn parse_chats(mut args: impl Iterator<Item = String>) -> Option<ChatsArgs> {
+fn parse_chats(args: impl Iterator<Item = String>) -> Option<ChatsArgs> {
+    let mut args = args.peekable();
     let person = PersonId(args.next()?);
-    let chat = args.next().filter(|arg| !arg.starts_with("--"));
+    let chat = args.next_if(|arg| !arg.starts_with("--"));
     let mut flags = BTreeMap::new();
     let mut forget = false;
     while let Some(flag) = args.next() {
