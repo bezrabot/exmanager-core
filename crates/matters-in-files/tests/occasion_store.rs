@@ -216,10 +216,10 @@ fn said_persists_text_and_late_answer_and_never_shares_undo() {
         Err(StoreError::NotClaimed(_))
     ));
 
-    let records = store.records().unwrap().value;
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].occasion, occasion);
-    assert_eq!(records[0].said_at, Some(8));
+    let recorded_occasions = store.records().unwrap().value;
+    assert_eq!(recorded_occasions.len(), 1);
+    assert_eq!(recorded_occasions[0].occasion, occasion);
+    assert_eq!(recorded_occasions[0].said_at, Some(8));
 
     // Undo reaches the earlier record even after occasion writes.
     assert!(records.undo_last().unwrap().applied);
