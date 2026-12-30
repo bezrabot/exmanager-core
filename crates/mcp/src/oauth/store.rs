@@ -383,7 +383,8 @@ impl Issuer for Ledger<'_> {
             .map_err(|_| ())?;
         self.conn
             .execute(
-                "UPDATE credentials SET kind='spent', spent_at=? WHERE id = ?",
+                "UPDATE credentials SET kind='spent',\
+                 spent_at = CASE WHEN spent_at = 0 THEN ? ELSE spent_at END WHERE id = ?",
                 params![self.now, key],
             )
             .map_err(|_| ())?;

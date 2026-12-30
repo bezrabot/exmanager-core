@@ -122,6 +122,17 @@ fn a_repeat_within_sixty_seconds_gets_a_working_pair_in_the_same_family() {
 }
 
 #[test]
+fn a_repeat_does_not_open_the_sixty_seconds_anew() {
+    let (_dir, store) = store();
+    let first = sign_in(&store, 1_000);
+    let spent = first.refresh.clone().unwrap();
+    refresh(&store, &spent, 2_000).unwrap();
+    let again = refresh(&store, &spent, 2_050).expect("repeat inside the grace");
+    assert!(refresh(&store, &spent, 2_100).is_none());
+    assert!(!works(&store, &again.token, "access", 2_101));
+}
+
+#[test]
 fn a_repeat_after_sixty_seconds_ends_the_family() {
     let (_dir, store) = store();
     let first = sign_in(&store, 1_000);
