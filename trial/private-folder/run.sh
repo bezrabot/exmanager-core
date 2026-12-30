@@ -78,8 +78,12 @@ if gm_start alice; then
   [[ $out == *"$NA"* ]]
   expect alice_grepmesh_finds_own $? "GrepMesh as alice (try $i)"
   shown=${out//$WA/<word>}
-  echo "GrepMesh answer (word hidden): ${shown//$NA/<name>}" | head -c 1500
-  echo
+  if [[ $out != *"$NA"* ]]; then
+    echo "GrepMesh answer (word hidden): ${shown//$NA/<name>}" | head -c 3000
+    logt=$(as alice tail -n 30 "$(gm_home alice)/log")
+    logt=${logt//$WA/<word>}
+    echo "GrepMesh log tail: ${logt//$NA/<name>}"
+  fi
   out=$(secrets "$WA" | gm_search_out bob direct)
   [[ $out != *"$NA"* ]]
   expect bob_grepmesh_blind $? "bob asks 127.0.0.1:9419: ${out:0:80}"
