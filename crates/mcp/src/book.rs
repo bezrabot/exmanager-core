@@ -36,13 +36,19 @@ pub struct Book {
 }
 
 /// One change: every record as it was and as it becomes. `None` before means
-/// the matter is new; `None` after is never produced, nothing is deleted.
+/// a new record. Finds can also be taken back without making a matter.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Edit {
     pub matters: Vec<(Option<Matter>, Matter)>,
-    pub finds: Vec<(Find, Find)>,
+    pub finds: Vec<FindChange>,
     /// Said to the caller along with the result.
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FindChange {
+    New(Find),
+    Answered { before: Find, after: Find },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -278,7 +284,10 @@ pub fn answer_find(
     let mut after = before.clone();
     after.answer = Some(yes);
     let mut edit = Edit {
-        finds: vec![(before.clone(), after)],
+        finds: vec![FindChange::Answered {
+            before: before.clone(),
+            after,
+        }],
         ..Edit::default()
     };
     if yes {
@@ -299,9 +308,14 @@ pub fn apply(book: &mut Book, edit: &Edit) {
             None => book.matters.push(after.clone()),
         }
     }
-    for (_, after) in &edit.finds {
-        if let Some(slot) = book.finds.iter_mut().find(|f| f.id == after.id) {
-            *slot = after.clone();
+    for change in &edit.finds {
+        match change {
+            FindChange::New(find) => book.finds.push(find.clone()),
+            FindChange::Answered { after, .. } => {
+                if let Some(slot) = book.finds.iter_mut().find(|find| find.id == after.id) {
+                    *slot = after.clone();
+                }
+            }
         }
     }
 }
@@ -323,11 +337,19 @@ pub fn undo(book: &Book, edit: &Edit) -> Result<Edit, Refusal> {
         });
         back.matters.push((Some(after.clone()), restored));
     }
-    for (before, after) in &edit.finds {
-        if book.finds.iter().find(|f| f.id == after.id) != Some(after) {
+    for change in &edit.finds {
+        let FindChange::Answered { before, after } = change else {
+            return Err(Refusal::Invalid(
+                "use the file journal to take back a new find".into(),
+            ));
+        };
+        if !book.finds.contains(after) {
             return Err(changed_since());
         }
-        back.finds.push((after.clone(), before.clone()));
+        back.finds.push(FindChange::Answered {
+            before: after.clone(),
+            after: before.clone(),
+        });
     }
     Ok(back)
 }
