@@ -49,6 +49,26 @@ fn endpoint(base_address: &str) -> Result<Url, Refusal> {
     Ok(url)
 }
 
+/// The answer itself, without the markdown code fence a cheap model likes to
+/// add. Inside the fence the first word is the language tag; it is dropped
+/// only when the answer does not start with `{`.
+fn unfenced(content: &str) -> &str {
+    let text = content.trim();
+    let Some(inner) = text
+        .strip_prefix("```")
+        .and_then(|rest| rest.strip_suffix("```"))
+    else {
+        return text;
+    };
+    let inner = inner.trim();
+    if inner.starts_with('{') {
+        return inner;
+    }
+    inner
+        .split_once(char::is_whitespace)
+        .map_or(inner, |(_, rest)| rest.trim())
+}
+
 /// The promises in the first choice of the answer. Anything else is an error,
 /// so a broken reply never becomes a find.
 fn promises(body: &[u8]) -> Result<Vec<String>, Refusal> {
@@ -57,7 +77,7 @@ fn promises(body: &[u8]) -> Result<Vec<String>, Refusal> {
     let content = answer["choices"][0]["message"]["content"]
         .as_str()
         .ok_or_else(invalid)?;
-    let parsed: Value = serde_json::from_str(content.trim()).map_err(|_| invalid())?;
+    let parsed: Value = serde_json::from_str(unfenced(content)).map_err(|_| invalid())?;
     let list = parsed["promises"].as_array().ok_or_else(invalid)?;
     Ok(list
         .iter()
@@ -179,7 +199,26 @@ mod tests {
             ])
         );
         assert_eq!(promises(&answer(r#"{"promises": []}"#)), Ok(vec![]));
+        // A cheap model often wraps the answer in a fence; that is still an answer.
+        for fenced in [
+            "```json\n{\"promises\": [\"fenced invented promise\"]}\n```",
+            "```\n{\"promises\": [\"fenced invented promise\"]}\n```",
+            "```json {\"promises\": [\"fenced invented promise\"]} ```",
+        ] {
+            assert_eq!(
+                promises(&answer(fenced)),
+                Ok(vec!["fenced invented promise".to_owned()]),
+                "{fenced}"
+            );
+        }
+        assert_eq!(
+            promises(&answer("```json\n{\"promises\": []}\n```")),
+            Ok(vec![])
+        );
         for invalid in [
+            "```json\nnot json\n```",
+            "```",
+            "```json\n{\"promises\": []}\n``` and more",
             "",
             "{",
             "{}",
