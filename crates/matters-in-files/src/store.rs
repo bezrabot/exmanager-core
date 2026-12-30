@@ -17,6 +17,7 @@ pub enum StoreError {
     WrongFile(PathBuf),
     Conflict(PathBuf),
     NotClaimed(PathBuf),
+    AlreadyAnswered(PathBuf),
 }
 
 impl fmt::Display for StoreError {
@@ -35,6 +36,7 @@ impl fmt::Display for StoreError {
                 path.display()
             ),
             Self::NotClaimed(path) => write!(f, "{} has no claim by this agent", path.display()),
+            Self::AlreadyAnswered(path) => write!(f, "{} already has an answer", path.display()),
         }
     }
 }
@@ -309,6 +311,20 @@ impl<'a> History<'a> {
         } else {
             Err(StoreError::Conflict(target))
         }
+    }
+
+    /// Atomically replace an occasion without adding it to record undo.
+    pub(crate) fn write_untracked(
+        &self,
+        file: &str,
+        before: Option<&str>,
+        after: &str,
+    ) -> Result<()> {
+        let target = self.root.join(file);
+        expect_current(&target, before)?;
+        let staged = stage(self.root, after.as_bytes())?;
+        publish(staged, &target, before.is_some())?;
+        sync_folder(self.root)
     }
 
     pub(crate) fn commit(&self, change: Change) -> Result<()> {

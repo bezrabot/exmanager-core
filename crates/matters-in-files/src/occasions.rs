@@ -5,10 +5,13 @@
 //! journal therefore serializes cooperating threads and processes alike.
 
 use crate::StoreError;
-use crate::store::{Change, History, read_text, undo_last};
+use crate::store::{History, read_text};
 use exmanager_core::Millis;
 use exmanager_core::occasions::{AgentId, Decision, Occasion, Standing, claim};
 use exmanager_core::people::PersonId;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fmt::Write;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -48,25 +51,20 @@ impl OccasionStore {
         let before = read_text(&path)?;
         let stored = before
             .as_deref()
-            .map(|text| decode_standing(text, &path))
+            .map(|text| decode_entry(text, occasion, &path).map(|entry| entry.standing))
             .transpose()?;
 
         match claim(stored.as_ref(), agent, now) {
             Decision::Leave(standing) => Ok(Decision::Leave(standing)),
             Decision::Speak(standing) => {
-                let after = encode_standing(&standing, &path)?;
-                history.commit(Change {
-                    file,
-                    before,
-                    after: Some(after),
-                })?;
+                let after = encode_entry(occasion, &standing, &path)?;
+                history.write_untracked(&file, before.as_deref(), &after)?;
                 Ok(Decision::Speak(standing))
             }
         }
     }
 
-    /// Replace this agent's durable claim with the text sent and the answer
-    /// received from the person.
+    /// Replace this agent's durable claim with the text sent to the person.
     ///
     /// Only the agent recorded in the live claim may finish it. A later claim
     /// by another agent makes the old agent's completion fail rather than
@@ -77,7 +75,6 @@ impl OccasionStore {
         agent: &AgentId,
         to: &PersonId,
         text: impl Into<String>,
-        answer: Option<String>,
     ) -> Result<()> {
         let history = History::open(&self.root)?;
         let file = occasion_file(occasion);
@@ -86,7 +83,7 @@ impl OccasionStore {
         let Some(before_text) = before.as_deref() else {
             return Err(StoreError::NotClaimed(path));
         };
-        let stored = decode_standing(before_text, &path)?;
+        let stored = decode_entry(before_text, occasion, &path)?.standing;
         let Standing::Claimed { by, .. } = stored else {
             return Err(StoreError::NotClaimed(path));
         };
@@ -98,19 +95,48 @@ impl OccasionStore {
             by,
             to: to.clone(),
             text: text.into(),
-            answer,
+            answer: None,
         };
-        let after = encode_standing(&standing, &path)?;
-        history.commit(Change {
-            file,
-            before: Some(before_text.into()),
-            after: Some(after),
-        })
+        let after = encode_entry(occasion, &standing, &path)?;
+        history.write_untracked(&file, Some(before_text), &after)
     }
 
-    /// Undo the latest matter or occasion change in this folder.
-    pub fn undo_last(&self) -> Result<bool> {
-        undo_last(&self.root)
+    /// Store the first answer from the person addressed by the recorded message.
+    /// A later answer is refused explicitly and never replaces the first.
+    pub fn answer(
+        &self,
+        occasion: &Occasion,
+        person: &PersonId,
+        answer: impl Into<String>,
+    ) -> Result<()> {
+        let history = History::open(&self.root)?;
+        let file = occasion_file(occasion);
+        let path = self.root.join(&file);
+        let before = read_text(&path)?.ok_or_else(|| StoreError::NotClaimed(path.clone()))?;
+        let entry = decode_entry(&before, occasion, &path)?;
+        let Standing::Said {
+            by,
+            to,
+            text,
+            answer: previous,
+        } = entry.standing
+        else {
+            return Err(StoreError::NotClaimed(path));
+        };
+        if to != *person {
+            return Err(StoreError::NotClaimed(path));
+        }
+        if previous.is_some() {
+            return Err(StoreError::AlreadyAnswered(path));
+        }
+        let standing = Standing::Said {
+            by,
+            to,
+            text,
+            answer: Some(answer.into()),
+        };
+        let after = encode_entry(occasion, &standing, &path)?;
+        history.write_untracked(&file, Some(&before), &after)
     }
 }
 
@@ -119,34 +145,48 @@ fn read_standing(root: &Path, occasion: &Occasion) -> Result<Option<Standing>> {
     let path = root.join(file);
     read_text(&path)?
         .as_deref()
-        .map(|text| decode_standing(text, &path))
+        .map(|text| decode_entry(text, occasion, &path).map(|entry| entry.standing))
         .transpose()
 }
 
-fn encode_standing(standing: &Standing, path: &Path) -> Result<String> {
-    serde_json::to_string(standing).map_err(|error| StoreError::Io {
+#[derive(Serialize, Deserialize)]
+struct OccasionEntry {
+    matter: String,
+    reason: String,
+    standing: Standing,
+}
+
+fn encode_entry(occasion: &Occasion, standing: &Standing, path: &Path) -> Result<String> {
+    serde_json::to_string(&OccasionEntry {
+        matter: occasion.matter.0.clone(),
+        reason: occasion.reason.clone(),
+        standing: standing.clone(),
+    })
+    .map_err(|error| StoreError::Io {
         path: path.to_owned(),
         source: io::Error::new(io::ErrorKind::InvalidData, error),
     })
 }
 
-fn decode_standing(text: &str, path: &Path) -> Result<Standing> {
-    serde_json::from_str(text).map_err(|error| StoreError::Io {
+fn decode_entry(text: &str, occasion: &Occasion, path: &Path) -> Result<OccasionEntry> {
+    let entry: OccasionEntry = serde_json::from_str(text).map_err(|error| StoreError::Io {
         path: path.to_owned(),
         source: io::Error::new(io::ErrorKind::InvalidData, error),
-    })
+    })?;
+    if entry.matter != occasion.matter.0 || entry.reason != occasion.reason {
+        return Err(StoreError::Conflict(path.to_owned()));
+    }
+    Ok(entry)
 }
 
 fn occasion_file(occasion: &Occasion) -> String {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&(occasion.matter.0.len() as u64).to_le_bytes());
-    bytes.extend_from_slice(occasion.matter.0.as_bytes());
-    bytes.extend_from_slice(&(occasion.reason.len() as u64).to_le_bytes());
-    bytes.extend_from_slice(occasion.reason.as_bytes());
-
-    let mut hex = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        use std::fmt::Write;
+    let mut hasher = Sha256::new();
+    hasher.update((occasion.matter.0.len() as u64).to_le_bytes());
+    hasher.update(occasion.matter.0.as_bytes());
+    hasher.update((occasion.reason.len() as u64).to_le_bytes());
+    hasher.update(occasion.reason.as_bytes());
+    let mut hex = String::new();
+    for byte in hasher.finalize() {
         write!(&mut hex, "{byte:02x}").expect("writing to a String cannot fail");
     }
     format!(".occasion-{hex}.json")
@@ -175,6 +215,14 @@ mod tests {
         assert_eq!(occasion_file(&a), occasion_file(&a));
         assert_ne!(occasion_file(&a), occasion_file(&b));
         assert!(occasion_file(&a).ends_with(".json"));
+        assert!(
+            occasion_file(&occasion(
+                "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+                &"повод".repeat(100)
+            ))
+            .len()
+                < 100
+        );
     }
 
     #[test]
@@ -186,7 +234,12 @@ mod tests {
             answer: Some("Invented answer".into()),
         };
         let path = Path::new("occasion.json");
-        let text = encode_standing(&standing, path).unwrap();
-        assert_eq!(decode_standing(&text, path).unwrap(), standing);
+        let text = encode_entry(&occasion("m", "r"), &standing, path).unwrap();
+        assert_eq!(
+            decode_entry(&text, &occasion("m", "r"), path)
+                .unwrap()
+                .standing,
+            standing
+        );
     }
 }

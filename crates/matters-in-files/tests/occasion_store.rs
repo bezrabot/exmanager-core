@@ -1,7 +1,7 @@
-use exmanager_core::matters::MatterId;
+use exmanager_core::matters::{Matter, MatterId, Party, State};
 use exmanager_core::occasions::{AgentId, CLAIM_TTL_MS, Decision, Occasion, Standing};
 use exmanager_core::people::PersonId;
-use matters_in_files::{OccasionStore, StoreError};
+use matters_in_files::{Document, OccasionStore, Store, StoreError};
 use std::env;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Barrier};
@@ -23,14 +23,12 @@ fn agent(id: &str) -> AgentId {
 fn two_threads_have_exactly_one_speaker_for_the_same_occasion() {
     let folder = tempdir().unwrap();
     let store = Arc::new(OccasionStore::new(folder.path()));
-    let occasion = occasion(0);
-
     for round in 0..40 {
         let barrier = Arc::new(Barrier::new(2));
         let workers = ["thread-a", "thread-b"].map(|name| {
             let store = Arc::clone(&store);
             let barrier = Arc::clone(&barrier);
-            let occasion = occasion.clone();
+            let occasion = occasion(round);
             let agent = agent(name);
             thread::spawn(move || {
                 barrier.wait();
@@ -46,7 +44,6 @@ fn two_threads_have_exactly_one_speaker_for_the_same_occasion() {
             .filter(|spoke| *spoke)
             .count();
         assert_eq!(speakers, 1, "round {round}");
-        assert!(store.undo_last().unwrap());
     }
 }
 
@@ -89,13 +86,12 @@ fn two_processes_have_exactly_one_speaker_for_the_same_occasion() {
                 .count();
         }
         assert_eq!(speakers, 1, "round {round}");
-        assert!(OccasionStore::new(folder.path()).undo_last().unwrap());
     }
 
-    assert_eq!(
+    assert!(matches!(
         OccasionStore::new(folder.path()).read(&occasion).unwrap(),
-        None
-    );
+        Some(Standing::Claimed { .. })
+    ));
 }
 
 #[test]
@@ -140,11 +136,28 @@ fn a_process_crash_after_claim_frees_the_occasion_at_the_ttl() {
 }
 
 #[test]
-fn said_persists_text_and_answer_and_shares_the_folder_undo() {
+fn said_persists_text_and_late_answer_and_never_shares_undo() {
     let folder = tempdir().unwrap();
     let store = OccasionStore::new(folder.path());
     let occasion = occasion(900);
     let dot = agent("dot");
+
+    // Record change precedes the occasion claim and message.
+    let records = Store::<Matter>::new(folder.path());
+    let record = Matter {
+        id: MatterId("invented-record-undo".into()),
+        title: "Invented title".into(),
+        within: None,
+        doer: Party::Person(PersonId("invented-doer".into())),
+        needed_by: Party::Person(PersonId("invented-recipient".into())),
+        watcher: PersonId("invented-watcher".into()),
+        viewers: Default::default(),
+        due: None,
+        source: None,
+        state: State::Open,
+        waits_for: vec![],
+    };
+    records.create(&Document::new(record)).unwrap();
 
     assert!(matches!(
         store.claim(&occasion, &dot, 7).unwrap(),
@@ -156,7 +169,22 @@ fn said_persists_text_and_answer_and_shares_the_folder_undo() {
             &dot,
             &PersonId("invented-person".into()),
             "Invented message",
-            Some("Invented answer".into()),
+        )
+        .unwrap();
+    assert_eq!(
+        store.read(&occasion).unwrap(),
+        Some(Standing::Said {
+            by: dot.clone(),
+            to: PersonId("invented-person".into()),
+            text: "Invented message".into(),
+            answer: None,
+        })
+    );
+    store
+        .answer(
+            &occasion,
+            &PersonId("invented-person".into()),
+            "Invented answer",
         )
         .unwrap();
     assert_eq!(
@@ -169,23 +197,35 @@ fn said_persists_text_and_answer_and_shares_the_folder_undo() {
         })
     );
     assert!(matches!(
+        store.answer(
+            &occasion,
+            &PersonId("invented-person".into()),
+            "Second answer"
+        ),
+        Err(StoreError::AlreadyAnswered(_))
+    ));
+    assert!(matches!(
         store.said(
             &occasion,
             &agent("other"),
             &PersonId("invented-person".into()),
             "overwriting",
-            None,
         ),
         Err(StoreError::NotClaimed(_))
     ));
 
-    // The occasion uses the same reversible journal as matters: undoing the
-    // latest `said` returns the claim instead of deleting its file.
-    assert!(store.undo_last().unwrap());
-    assert!(matches!(
-        store.read(&occasion).unwrap(),
-        Some(Standing::Claimed { by, at }) if by == dot && at == 7
-    ));
+    // Undo reaches the earlier record even after occasion writes.
+    assert!(records.undo_last().unwrap());
+    assert!(!folder.path().join("invented-record-undo.md").exists());
+    assert_eq!(
+        store.read(&occasion).unwrap().unwrap(),
+        Standing::Said {
+            by: dot,
+            to: PersonId("invented-person".into()),
+            text: "Invented message".into(),
+            answer: Some("Invented answer".into()),
+        }
+    );
 }
 
 fn crash_occasion() -> Occasion {
@@ -212,4 +252,35 @@ fn process_claim_worker() {
     if matches!(decision, Decision::Speak(_)) {
         println!("OCCASION_SPEAK");
     }
+}
+
+#[test]
+fn long_reason_claim_uses_a_bounded_filename_and_remains_readable_in_the_file() {
+    let folder = tempdir().unwrap();
+    let store = OccasionStore::new(folder.path());
+    let long = Occasion {
+        matter: MatterId("m".repeat(32)),
+        reason: "повод".repeat(100),
+    };
+    assert!(matches!(
+        store.claim(&long, &agent("dot"), 7).unwrap(),
+        Decision::Speak(_)
+    ));
+    let entries: Vec<_> = std::fs::read_dir(folder.path())
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let occasion_file = entries
+        .iter()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".occasion-")
+        })
+        .unwrap();
+    assert!(occasion_file.file_name().to_string_lossy().len() < 100);
+    let contents = std::fs::read_to_string(occasion_file.path()).unwrap();
+    assert!(contents.contains(&long.matter.0));
+    assert!(contents.contains(&long.reason));
 }
