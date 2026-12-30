@@ -243,6 +243,12 @@ impl Opened<'_> {
             .ok_or_else(|| Refusal::NotFound(id.to_owned()))
     }
 
+    /// The person's own vault folder, once it is open.
+    pub(crate) fn vault(&self) -> Result<&Path, Refusal> {
+        self.own_history()
+            .map(|history| history.parent().expect("history is in vault"))
+    }
+
     fn own_history(&self) -> Result<&Path, Refusal> {
         self.history.as_deref().ok_or_else(|| {
             Refusal::Invalid("private folder is unavailable; open or provision it first".into())

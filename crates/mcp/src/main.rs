@@ -1,5 +1,7 @@
 //! Local OAuth administrator and the loopback HTTP server.
 
+mod messages_cli;
+
 use exmanager_core::people::PersonId;
 use exmanager_mcp::{callers::OAuth, files::Files};
 use std::io;
@@ -68,7 +70,19 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Args> {
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    let args = parse(std::env::args().skip(1)).ok_or_else(|| io::Error::other(USAGE))?;
+    let mut args = std::env::args().skip(1).peekable();
+    if args
+        .peek()
+        .is_some_and(|command| command == "message-intake")
+    {
+        args.next();
+        return messages_cli::intake(args).await;
+    }
+    if args.peek().is_some_and(|command| command == "chats") {
+        args.next();
+        return messages_cli::chats(args);
+    }
+    let args = parse(args).ok_or_else(|| io::Error::other(USAGE))?;
     let oauth = OAuth::open(Path::new(&args.dir), &args.issuer, &args.cimd)?;
     match args.command {
         Command::Invite(person) => {
