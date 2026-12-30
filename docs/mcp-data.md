@@ -36,7 +36,11 @@ the watcher’s vault, removes the old live file, then publishes the new
 one. Recovery resumes after either step; if the vault is closed the move
 waits for it to reopen. If a hand edit conflicts during recovery, the
 prepared version remains readable in the vault’s history. Do not remove
-history files to fix a conflict. A hand edit of other fields is visible
+history files to fix a conflict. MCP notifies the vault owner once, without
+showing a server path, and leaves the set-aside text intact. Undo skips
+set-aside attempts (both edits and undo attempts) and checks visibility
+and exact current bytes before reversing an older applied edit. A hand
+edit of other fields is visible
 on the next request. Pass `revision` from `read_matter` as `if_revision`
 to `change_matter` to refuse changes based on a stale read. Exact bytes are compared again before writing;
 editors that need exclusion through the final atomic rename must
@@ -51,6 +55,22 @@ record the sent message; use `action=answered` with `to` (the addressee
 who replied) and `text` to record the first reply. All actions require
 visibility of the matter. The records stay in the signed-in person’s
 vault and are not undone with matter edits.
+
+Call `what_to_say_now` with `{"agent":"stable-agent-id"}` to get and claim
+ready reminders about open matters watched by the signed-in person. Each
+reminder has `id`, `reason`, `kind`, `to`, `due` (UTC milliseconds or null),
+and `confirm_by` (the watcher for outside letters, otherwise null). Use
+`id`, `reason`, `agent`, and `to` with `occasion` to record what was
+actually said. The tool does not send anything or grant consent. A silent
+claim lasts five minutes and suppresses repeat handouts even to the same
+agent. Record `said` to prevent further handouts for that occasion.
+
+Reminders use the core defaults: UTC, quiet from 22:00 to 08:00, five
+messages per addressee per day, and an outside reminder starting one day
+before the due date. The daily count uses timestamps recorded by `said`;
+older records without a timestamp still prevent repeats. A single
+top-level directory group is treated as home; without one, another doer
+is treated as outside. The watcher must confirm outside letters.
 
 ## Chat list and message intake
 
@@ -106,6 +126,7 @@ nothing is stored after a no. A find is written before its mark; if the
 process stops in between, the find itself counts as the mark. A find taken
 back with `undo_last` leaves the message taken; `--forget` the chat to read
 it again.
+
 ## Voice intake
 
 A trusted local importer can deliver an OGG/Opus message for an already

@@ -339,7 +339,7 @@ impl<'a> History<'a> {
         self.directory.join(format!("{number}.json"))
     }
 
-    fn latest(&self) -> Result<Option<u64>> {
+    fn latest(&self, include_set_aside: bool) -> Result<Option<u64>> {
         let mut latest = None;
         for entry in fs::read_dir(&self.directory).map_err(at(&self.directory))? {
             let path = entry.map_err(at(&self.directory))?.path();
@@ -348,10 +348,13 @@ impl<'a> History<'a> {
                 .and_then(OsStr::to_str)
                 .and_then(|name| name.strip_suffix(".json"))
                 .and_then(|stem| {
-                    stem.strip_suffix(".set-aside")
-                        .unwrap_or(stem)
-                        .parse::<u64>()
-                        .ok()
+                    if include_set_aside {
+                        stem.strip_suffix(".set-aside").unwrap_or(stem)
+                    } else {
+                        stem
+                    }
+                    .parse::<u64>()
+                    .ok()
                 })
             {
                 latest = latest.max(Some(number));
@@ -367,7 +370,7 @@ impl<'a> History<'a> {
 
     fn next_revision(&self) -> Result<PathBuf> {
         let next = self
-            .latest()?
+            .latest(true)?
             .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(|| at(&self.directory)(io::Error::other("history is full")))?;
@@ -452,18 +455,13 @@ impl<'a> History<'a> {
 
 pub(crate) fn undo_last(root: &Path) -> Result<Committed> {
     let history = History::open(root)?;
-    let Some(number) = history.latest()? else {
+    let Some(number) = history.latest(false)? else {
         return Ok(Committed {
             applied: false,
             set_aside: history.set_aside,
         });
     };
     let revision = history.revision(number);
-    let aside = revision.with_extension("set-aside.json");
-    if read_text(&aside)?.is_some() {
-        let change = read_change(&aside)?;
-        return Err(StoreError::Conflict(root.join(change.file)));
-    }
     let change = read_change(&revision)?;
     history.commit(change.reversed())?;
     Ok(Committed {

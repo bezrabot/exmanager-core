@@ -3,6 +3,7 @@
 
 mod plan;
 pub(crate) mod recordings;
+mod reminders;
 
 use crate::book::{self, Book, Edit, Find, Refusal};
 use exmanager_core::Millis;
@@ -116,22 +117,8 @@ impl Opened<'_> {
         self.history = match self.files.history(person) {
             Ok(history) => {
                 let journal = Journal::new(root, &history);
-                let reported = match journal.recover() {
-                    Ok(Some(report)) => {
-                        self.warnings.push(report.to_string());
-                        Some(report.kept_at)
-                    }
-                    Ok(None) => None,
-                    Err(error) => {
-                        self.warnings
-                            .push(format!("private history is unavailable: {error}"));
-                        None
-                    }
-                };
-                if let Ok(revisions) = journal.set_aside_revisions() {
-                    self.warnings.extend(revisions.into_iter()
-                        .filter(|path| Some(path) != reported.as_ref())
-                        .map(|path| format!("an interrupted write was set aside; the prepared change stays readable in {}", path.display())));
+                if journal.recover().is_err() {
+                    self.warnings.push("private history is unavailable".into());
                 }
                 let vault = history.parent().expect("history is in vault");
                 let matters = private_load(
@@ -284,7 +271,9 @@ impl Opened<'_> {
         let journal = Journal::new(root, &destination);
         // Recovery elsewhere can affect this snapshot, in which case exact
         // comparison in commit refuses it. Never report another vault's data.
-        self.recover(&journal, watcher)?;
+        journal
+            .recover()
+            .map_err(|error| scoped(error, watcher == self.person))?;
         index.push(watcher.clone());
         let batch = plan(
             key(self.person, index.len()),
@@ -303,30 +292,31 @@ impl Opened<'_> {
         Ok(())
     }
 
+    // A set-aside forward edit or undo is a failed attempt, not an undo
+    // barrier. The older batch still has to pass visibility and exact bytes.
     pub(crate) fn undo(&mut self) -> Result<Vec<String>, Refusal> {
         let (_, index) = self.index()?;
         for (offset, watcher) in index.iter().enumerate().rev() {
             let destination = self.journal_for(watcher)?;
             let journal = Journal::new(&self.files.root, &destination);
             let own = watcher == self.person;
-            self.recover(&journal, watcher)?;
+            journal
+                .recover()
+                .map_err(|error| scoped(error, watcher == self.person))?;
             let revision = key(self.person, offset + 1);
             let undone = format!("{revision}-undo");
-            match journal
+            if journal
                 .revision(&undone)
                 .map_err(|error| scoped(error, own))?
+                .is_some()
             {
-                Some(Revision::Applied(_)) => continue,
-                Some(Revision::SetAside) => return Err(conflict()),
-                None => {}
+                continue;
             }
-            let batch = match journal
+            let Some(Revision::Applied(batch)) = journal
                 .revision(&revision)
                 .map_err(|error| scoped(error, own))?
-            {
-                Some(Revision::Applied(batch)) => batch,
-                Some(Revision::SetAside) => return Err(conflict()),
-                None => continue, // stopped before preparing the edit
+            else {
+                continue; // never finished applying
             };
             let ids: Vec<_> = affected(&batch).map(str::to_owned).collect();
             if ids.iter().any(|id| {
@@ -348,14 +338,21 @@ impl Opened<'_> {
         Err(Refusal::Invalid("nothing to undo".into()))
     }
 
-    fn recover(&mut self, journal: &Journal<'_>, watcher: &PersonId) -> Result<(), Refusal> {
-        let own = watcher == self.person;
-        if let Some(report) = journal.recover().map_err(|error| scoped(error, own))?
-            && own
-        {
-            self.warnings.push(report.to_string());
+    pub(crate) fn report_set_aside(&mut self) {
+        if let Some(history) = &self.history {
+            match Journal::new(&self.files.root, history).take_set_aside_notice() {
+                Ok(true) => self.warnings.push(SET_ASIDE_NOTICE.into()),
+                Ok(false) => {}
+                Err(_) => self
+                    .warnings
+                    .push("could not check for new set-aside writes".into()),
+            }
         }
-        Ok(())
+    }
+
+    fn occasion_store(&self) -> Result<OccasionStore, Refusal> {
+        let vault = self.own_history()?.parent().expect("history is in vault");
+        Ok(OccasionStore::new(vault.join("matters")))
     }
 
     pub(crate) fn occasion(
@@ -370,13 +367,12 @@ impl Opened<'_> {
             matter: matter.id.clone(),
             reason,
         };
-        let vault = self.own_history()?.parent().expect("history is in vault");
-        let store = OccasionStore::new(vault.join("matters"));
+        let store = self.occasion_store()?;
         match action {
             OccasionAction::Claim(agent) => {
                 let report = store.claim(&occasion, &agent, now).map_err(refused)?;
-                if let Some(aside) = report.set_aside {
-                    self.warnings.push(aside.to_string());
+                if report.set_aside.is_some() {
+                    self.warnings.push(SET_ASIDE_NOTICE.into());
                 }
                 Ok(match report.value {
                     Decision::Speak(standing) => json!({"speak":true,"standing":standing}),
@@ -384,7 +380,9 @@ impl Opened<'_> {
                 })
             }
             OccasionAction::Said(agent, to, text) => {
-                store.said(&occasion, &agent, &to, text).map_err(refused)?;
+                store
+                    .said(&occasion, &agent, &to, text, now)
+                    .map_err(refused)?;
                 Ok(json!({"recorded":true}))
             }
             OccasionAction::Answered(from, text) => {
@@ -394,6 +392,8 @@ impl Opened<'_> {
         }
     }
 }
+
+const SET_ASIDE_NOTICE: &str = "An interrupted write was set aside; the prepared change stays readable in your private history.";
 
 pub(crate) enum OccasionAction {
     Claim(AgentId),
@@ -415,8 +415,8 @@ fn private_load<T>(
 ) -> Vec<Snapshot<T>> {
     match load {
         Ok(load) => {
-            if let Some(report) = load.set_aside {
-                warnings.push(report.to_string());
+            if load.set_aside.is_some() {
+                warnings.push(SET_ASIDE_NOTICE.into());
             }
             warnings.extend(
                 load.issues
