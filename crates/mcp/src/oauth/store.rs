@@ -18,6 +18,15 @@ type Result<T> = rusqlite::Result<T>;
 const ACCESS_SECONDS: i64 = 10 * 60;
 const REFRESH_SECONDS: i64 = 30 * 24 * 60 * 60;
 const CODE_SECONDS: i64 = 90;
+/// A spent refresh token is answered again for this long: a lost answer or
+/// two windows of one client are not an attack.
+const REFRESH_GRACE_SECONDS: i64 = 60;
+const IDLE_CLIENT_SECONDS: i64 = 24 * 60 * 60;
+
+/// Whether a repeat of a refresh token spent at `spent_at` is still forgiven.
+fn within_grace(spent_at: i64, now: i64) -> bool {
+    spent_at > 0 && now - spent_at <= REFRESH_GRACE_SECONDS
+}
 
 #[derive(Clone)]
 pub(super) struct Store(PathBuf);
@@ -70,6 +79,10 @@ impl Store {
                  CREATE INDEX IF NOT EXISTS by_expiry ON credentials(expires);
                  CREATE INDEX IF NOT EXISTS by_family ON credentials(family);",
             )?;
+            // Older databases get the new columns; their clients count as granted.
+            add_column(tx, "credentials", "spent_at INTEGER NOT NULL DEFAULT 0")?;
+            add_column(tx, "clients", "created INTEGER NOT NULL DEFAULT 0")?;
+            add_column(tx, "clients", "granted INTEGER NOT NULL DEFAULT 1")?;
             let saved = tx
                 .query_row("SELECT issuer FROM settings", [], |row| {
                     row.get::<_, String>(0)
@@ -97,16 +110,30 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if now != 0 {
             tx.execute("DELETE FROM credentials WHERE expires <= ?", [now])?;
+            tx.execute(
+                "DELETE FROM clients WHERE granted = 0 AND created <= ?",
+                [now - IDLE_CLIENT_SECONDS],
+            )?;
         }
         let answer = run(&tx)?;
         tx.commit()?;
         Ok(answer)
     }
 
-    pub fn register(conn: &Connection, id: &str, client: &ClientRecord) -> Result<()> {
+    pub fn register(
+        conn: &Connection,
+        id: &str,
+        client: &ClientRecord,
+        now: i64,
+        granted: bool,
+    ) -> Result<()> {
         let value = serde_json::to_string(client).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        conn.execute("INSERT INTO clients VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata",
-            params![id, value])?;
+        conn.execute(
+            "INSERT INTO clients (id, metadata, created, granted) VALUES (?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,
+               granted = MAX(granted, excluded.granted)",
+            params![id, value, now, granted],
+        )?;
         Ok(())
     }
 
@@ -146,6 +173,20 @@ impl Store {
         conn.query_row("DELETE FROM credentials WHERE id = ? AND kind = 'invite' AND expires > ? RETURNING owner",
             params![hash(key.as_bytes()), now], |r| r.get(0)).optional()
     }
+}
+
+fn add_column(tx: &Transaction<'_>, table: &str, column: &str) -> Result<()> {
+    let name = column.split(' ').next().unwrap_or_default();
+    let present = tx
+        .prepare(&format!(
+            "SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?"
+        ))?
+        .exists([name])?;
+    if present {
+        return Ok(());
+    }
+    tx.execute(&format!("ALTER TABLE {table} ADD COLUMN {column}"), [])
+        .map(|_| ())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -222,7 +263,8 @@ impl Ledger<'_> {
         }
         let data = serde_json::to_string(&data).map_err(|_| rusqlite::Error::InvalidQuery)?;
         self.conn.execute(
-            "INSERT INTO credentials VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO credentials (id,kind,owner,client,expires,family,grant_data)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![
                 hash(key.as_bytes()),
                 kind,
@@ -233,17 +275,43 @@ impl Ledger<'_> {
                 data
             ],
         )?;
+        if kind == "code" || kind == "access" {
+            self.conn.execute(
+                "UPDATE clients SET granted = 1 WHERE id = ?",
+                [&grant.client_id],
+            )?;
+        }
         Ok(())
     }
 
+    /// A spent refresh token of this client: within the grace it is made
+    /// usable once more (the refresh then spends it again into the same
+    /// family); later the whole family ends. Spent hashes stay until expiry
+    /// so old tokens remain detectable.
     pub fn end_replayed_family(&self, key: &str, client: &str) -> Result<()> {
-        // Keep the spent hashes until expiry so old refresh tokens stay detectable.
-        self.conn.execute(
-            "DELETE FROM credentials WHERE kind IN ('access','refresh') AND family = (
-               SELECT family FROM credentials WHERE id=? AND kind='spent' AND client=? AND expires>?
-             )",
-            params![hash(key.as_bytes()), client, self.now],
-        )?;
+        let id = hash(key.as_bytes());
+        let spent = self
+            .conn
+            .query_row(
+                "SELECT family, spent_at FROM credentials
+                 WHERE id=? AND kind='spent' AND client=? AND expires>?",
+                params![id, client, self.now],
+                |r| Ok((r.get::<_, [u8; 32]>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        match spent {
+            None => {}
+            Some((_, at)) if within_grace(at, self.now) => {
+                self.conn
+                    .execute("UPDATE credentials SET kind='refresh' WHERE id=?", [id])?;
+            }
+            Some((family, _)) => {
+                self.conn.execute(
+                    "DELETE FROM credentials WHERE kind IN ('access','refresh') AND family = ?",
+                    [family],
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -305,16 +373,20 @@ impl Issuer for Ledger<'_> {
 
     fn refresh(&mut self, refresh: &str, grant: Grant) -> std::result::Result<RefreshedToken, ()> {
         let key = hash(refresh.as_bytes());
-        let (family, until): ([u8; 32], i64) = self
+        let family: [u8; 32] = self
             .conn
             .query_row(
-                "SELECT family, expires FROM credentials WHERE id=? AND kind='refresh'",
+                "SELECT family FROM credentials WHERE id=? AND kind='refresh'",
                 [key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .map_err(|_| ())?;
         self.conn
-            .execute("UPDATE credentials SET kind='spent' WHERE id = ?", [key])
+            .execute(
+                "UPDATE credentials SET kind='spent',\
+                 spent_at = CASE WHEN spent_at = 0 THEN ? ELSE spent_at END WHERE id = ?",
+                params![self.now, key],
+            )
             .map_err(|_| ())?;
         self.conn
             .execute(
@@ -323,7 +395,12 @@ impl Issuer for Ledger<'_> {
             )
             .map_err(|_| ())?;
         let issued = self
-            .pair(&grant, secret().map_err(|_| ())?, until, &family)
+            .pair(
+                &grant,
+                secret().map_err(|_| ())?,
+                self.now + REFRESH_SECONDS,
+                &family,
+            )
             .map_err(|_| ())?;
         Ok(RefreshedToken {
             token: issued.token,
@@ -341,3 +418,6 @@ impl Issuer for Ledger<'_> {
         self.grant(token, "refresh").map_err(|_| ())
     }
 }
+
+#[cfg(test)]
+mod tests;

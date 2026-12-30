@@ -133,11 +133,11 @@ pub(super) async fn register(
         result["client_secret"] = json!(value);
         result["client_secret_expires_at"] = json!(0);
     }
+    let now = super::now();
     if oauth
         .0
         .store
-        .connection()
-        .and_then(|conn| Store::register(&conn, &id, &client))
+        .write(now, |tx| Store::register(tx, &id, &client, now, false))
         .is_err()
     {
         return unavailable();
