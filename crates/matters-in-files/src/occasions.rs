@@ -4,11 +4,11 @@
 //! publishes the new standing while holding the folder history lock. The
 //! journal therefore serializes cooperating threads and processes alike.
 
-use crate::store::{read_text, undo_last, Change, History};
 use crate::StoreError;
-use exmanager_core::occasions::{claim, AgentId, Decision, Occasion, Standing};
-use exmanager_core::people::PersonId;
+use crate::store::{Change, History, read_text, undo_last};
 use exmanager_core::Millis;
+use exmanager_core::occasions::{AgentId, Decision, Occasion, Standing, claim};
+use exmanager_core::people::PersonId;
 use std::io;
 use std::path::{Path, PathBuf};
 

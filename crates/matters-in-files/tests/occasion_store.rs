@@ -1,5 +1,5 @@
 use exmanager_core::matters::MatterId;
-use exmanager_core::occasions::{AgentId, Decision, Occasion, Standing, CLAIM_TTL_MS};
+use exmanager_core::occasions::{AgentId, CLAIM_TTL_MS, Decision, Occasion, Standing};
 use exmanager_core::people::PersonId;
 use matters_in_files::{OccasionStore, StoreError};
 use std::env;
@@ -20,13 +20,13 @@ fn agent(id: &str) -> AgentId {
 }
 
 #[test]
-fn two_threads_have_exactly_one_speaker_for_each_fresh_occasion() {
+fn two_threads_have_exactly_one_speaker_for_the_same_occasion() {
     let folder = tempdir().unwrap();
     let store = Arc::new(OccasionStore::new(folder.path()));
+    let occasion = occasion(0);
 
-    for number in 0..40 {
+    for round in 0..40 {
         let barrier = Arc::new(Barrier::new(2));
-        let occasion = occasion(number);
         let workers = ["thread-a", "thread-b"].map(|name| {
             let store = Arc::clone(&store);
             let barrier = Arc::clone(&barrier);
@@ -35,7 +35,7 @@ fn two_threads_have_exactly_one_speaker_for_each_fresh_occasion() {
             thread::spawn(move || {
                 barrier.wait();
                 matches!(
-                    store.claim(&occasion, &agent, number as i64).unwrap(),
+                    store.claim(&occasion, &agent, round as i64).unwrap(),
                     Decision::Speak(_)
                 )
             })
@@ -45,12 +45,13 @@ fn two_threads_have_exactly_one_speaker_for_each_fresh_occasion() {
             .map(|worker| worker.join().unwrap())
             .filter(|spoke| *spoke)
             .count();
-        assert_eq!(speakers, 1, "round {number}");
+        assert_eq!(speakers, 1, "round {round}");
+        assert!(store.undo_last().unwrap());
     }
 }
 
 #[test]
-fn two_processes_have_exactly_one_speaker_for_each_fresh_occasion() {
+fn two_processes_have_exactly_one_speaker_for_the_same_occasion() {
     if env::var_os("OCCASION_PROCESS_WORKER").is_some() {
         process_claim_worker();
         return;
@@ -58,35 +59,43 @@ fn two_processes_have_exactly_one_speaker_for_each_fresh_occasion() {
 
     let folder = tempdir().unwrap();
     let executable = env::current_exe().unwrap();
-    let rounds = 30;
+    let occasion = occasion(0);
 
-    let mut children = Vec::new();
-    for name in ["process-a", "process-b"] {
-        children.push(
-            Command::new(&executable)
-                .arg("--exact")
-                .arg("two_processes_have_exactly_one_speaker_for_each_fresh_occasion")
-                .arg("--nocapture")
-                .env("OCCASION_PROCESS_WORKER", "1")
-                .env("OCCASION_FOLDER", folder.path())
-                .env("OCCASION_ROUNDS", rounds.to_string())
-                .env("OCCASION_AGENT", name)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
+    for round in 0..30 {
+        let mut children = Vec::new();
+        for name in ["process-a", "process-b"] {
+            children.push(
+                Command::new(&executable)
+                    .arg("--exact")
+                    .arg("two_processes_have_exactly_one_speaker_for_the_same_occasion")
+                    .arg("--nocapture")
+                    .env("OCCASION_PROCESS_WORKER", "1")
+                    .env("OCCASION_FOLDER", folder.path())
+                    .env("OCCASION_AGENT", name)
+                    .env("OCCASION_ROUND", round.to_string())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+        }
+
+        let mut speakers = 0;
+        for child in children {
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            speakers += String::from_utf8_lossy(&output.stdout)
+                .matches("OCCASION_SPEAK")
+                .count();
+        }
+        assert_eq!(speakers, 1, "round {round}");
+        assert!(OccasionStore::new(folder.path()).undo_last().unwrap());
     }
 
-    let mut speakers = 0;
-    for child in children {
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        speakers += String::from_utf8_lossy(&output.stdout)
-            .matches("OCCASION_SPEAK")
-            .count();
-    }
-    assert_eq!(speakers, rounds);
+    assert_eq!(
+        OccasionStore::new(folder.path()).read(&occasion).unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -104,13 +113,12 @@ fn a_process_crash_after_claim_frees_the_occasion_at_the_ttl() {
         .arg("--nocapture")
         .env("OCCASION_CRASH_WORKER", "1")
         .env("OCCASION_FOLDER", folder.path())
-        .env("OCCASION_NUMBER", "crash")
         .env("OCCASION_AGENT", "crasher")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    assert!(child.wait_with_output().unwrap().status.success());
+    assert!(!child.wait_with_output().unwrap().status.success());
 
     let store = OccasionStore::new(folder.path());
     let occasion = crash_occasion();
@@ -196,16 +204,12 @@ fn process_claim_worker() {
         if matches!(decision, Decision::Speak(_)) {
             println!("OCCASION_SPEAK");
         }
-        std::process::exit(0);
+        std::process::abort();
     }
 
-    let rounds = env::var("OCCASION_ROUNDS").unwrap().parse().unwrap();
-    for number in 0..rounds {
-        let decision = store
-            .claim(&occasion(number), &agent, number as i64)
-            .unwrap();
-        if matches!(decision, Decision::Speak(_)) {
-            println!("OCCASION_SPEAK");
-        }
+    let round = env::var("OCCASION_ROUND").unwrap().parse::<i64>().unwrap();
+    let decision = store.claim(&occasion(0), &agent, round).unwrap();
+    if matches!(decision, Decision::Speak(_)) {
+        println!("OCCASION_SPEAK");
     }
 }

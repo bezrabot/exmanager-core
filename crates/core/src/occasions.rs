@@ -2,9 +2,9 @@
 //! occasion is a matter and a reason to write. An agent claims it first; the
 //! others see who has it, what was said and what the person answered.
 
+use crate::Millis;
 use crate::matters::MatterId;
 use crate::people::PersonId;
-use crate::Millis;
 use serde::{Deserialize, Serialize};
 
 /// A claim without a message frees the occasion after this time.
@@ -49,7 +49,7 @@ pub fn claim(stored: Option<&Standing>, agent: &AgentId, now: Millis) -> Decisio
     let taken = match stored {
         None => None,
         Some(Standing::Claimed { by, at }) => {
-            (by != agent && now - at < CLAIM_TTL_MS).then_some(stored)
+            (by != agent && now.saturating_sub(*at) < CLAIM_TTL_MS).then_some(stored)
         }
         Some(Standing::Said { .. }) => Some(stored),
     };
@@ -101,6 +101,15 @@ mod tests {
     fn the_same_agent_may_retry_its_own_claim() {
         let next = claim(Some(&claimed("dot", 0)), &agent("dot"), 7);
         assert_eq!(next, Decision::Speak(claimed("dot", 7)));
+    }
+
+    #[test]
+    fn a_clock_that_moves_backwards_does_not_expire_a_claim() {
+        let stored = claimed("dot", CLAIM_TTL_MS);
+        assert!(matches!(
+            claim(Some(&stored), &agent("inner"), 0),
+            Decision::Leave(_)
+        ));
     }
 
     #[test]
