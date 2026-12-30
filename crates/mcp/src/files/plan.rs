@@ -1,6 +1,6 @@
 //! Pure placement and the exact bytes needed to apply and take back an edit.
 
-use crate::book::{Edit, Find, Refusal};
+use crate::book::{Edit, Find, FindChange, Refusal};
 use exmanager_core::matters::{Matter, State};
 use exmanager_core::people::PersonId;
 use matters_in_files::batch::{Batch, Replacement};
@@ -122,20 +122,38 @@ pub(super) fn plan(
             });
         }
     }
-    for (before, after) in &edit.finds {
+    for change in &edit.finds {
+        let (before, after) = match change {
+            FindChange::New(after) => (None, after),
+            FindChange::Answered { before, after } => (Some(before), after),
+        };
+        if &after.person != actor || before.is_some_and(|find| &find.person != actor) {
+            return Err(conflict());
+        }
         let path = private(actor)
             .map_err(refused)?
             .join("finds")
             .join(file_name(&after.id).map_err(refused)?);
-        let snapshot = finds
-            .iter()
-            .find(|snap| snap.path() == root.join(&path))
-            .filter(|snap| &snap.document().record == before)
-            .ok_or_else(conflict)?;
+        let (before, after) = if let Some(before) = before {
+            let snapshot = finds
+                .iter()
+                .find(|snap| snap.path() == root.join(&path))
+                .filter(|snap| &snap.document().record == before)
+                .ok_or_else(conflict)?;
+            (
+                Some(snapshot.text().to_owned()),
+                snapshot.replacement(after).map_err(refused)?,
+            )
+        } else {
+            let text = record_to_text(&Document::new(after.clone()))
+                .map_err(StoreError::Encode)
+                .map_err(refused)?;
+            (None, text)
+        };
         let change = Replacement {
             file: path,
-            before: Some(snapshot.text().to_owned()),
-            after: Some(snapshot.replacement(after).map_err(refused)?),
+            before,
+            after: Some(after),
         };
         undo.push(change.reversed());
         changes.push(change);
@@ -163,6 +181,42 @@ pub(super) fn affected(batch: &Batch) -> impl Iterator<Item = &str> {
 mod tests {
     use super::*;
     use crate::book::{Book, NewMatter, add};
+
+    #[test]
+    fn new_find_is_private_and_undo_removes_just_its_live_file() {
+        let actor = PersonId("test-owner".into());
+        let find = Find {
+            id: "voice-test".into(),
+            person: actor.clone(),
+            text: "invented transcription".into(),
+            source: "https://voice.invalid/a".into(),
+            found_at: 42,
+            answer: None,
+        };
+        let edit = Edit {
+            finds: vec![FindChange::New(find)],
+            ..Edit::default()
+        };
+        let root = Path::new("/test");
+        let batch = plan(key(&actor, 1), root, &actor, &edit, &[], &[]).unwrap();
+        let change = &batch.changes[0];
+        assert_eq!(
+            change.file,
+            Path::new("private/test-owner/finds/voice-test.md")
+        );
+        assert_eq!(change.before, None);
+        assert!(
+            change
+                .after
+                .as_ref()
+                .unwrap()
+                .contains("https://voice.invalid/a")
+        );
+        assert_eq!(batch.undo, vec![change.reversed()]);
+        assert_eq!(affected(&batch).count(), 0);
+        let other = PersonId("test-other".into());
+        assert!(plan(key(&other, 1), root, &other, &edit, &[], &[]).is_err());
+    }
 
     #[test]
     fn placement_depends_on_viewers_and_watcher_only() {
