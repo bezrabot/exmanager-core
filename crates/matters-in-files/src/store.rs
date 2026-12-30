@@ -170,7 +170,6 @@ impl<T: Record> Store<T> {
         let file = file_name(id)?;
         let text = record_to_text(document).map_err(StoreError::Encode)?;
         let history = History::open(&self.root)?;
-        let set_aside = history.set_aside;
         history.commit(Change {
             file,
             before: None,
@@ -178,7 +177,7 @@ impl<T: Record> Store<T> {
         })?;
         Ok(Committed {
             applied: true,
-            set_aside,
+            set_aside: history.set_aside,
         })
     }
 
@@ -192,7 +191,6 @@ impl<T: Record> Store<T> {
         let after = format_document(&record, &snapshot.document.extra, &snapshot.document.body)
             .map_err(StoreError::Encode)?;
         let history = History::open(&self.root)?;
-        let set_aside = history.set_aside;
         history.commit(Change {
             file,
             before: Some(snapshot.text.clone()),
@@ -200,7 +198,7 @@ impl<T: Record> Store<T> {
         })?;
         Ok(Committed {
             applied: true,
-            set_aside,
+            set_aside: history.set_aside,
         })
     }
 
@@ -422,18 +420,17 @@ impl<'a> History<'a> {
 
 pub(crate) fn undo_last(root: &Path) -> Result<Committed> {
     let history = History::open(root)?;
-    let set_aside = history.set_aside;
     let Some(number) = history.latest()? else {
         return Ok(Committed {
             applied: false,
-            set_aside,
+            set_aside: history.set_aside,
         });
     };
     let change = read_change(&history.revision(number))?;
     history.commit(change.reversed())?;
     Ok(Committed {
         applied: true,
-        set_aside,
+        set_aside: history.set_aside,
     })
 }
 
