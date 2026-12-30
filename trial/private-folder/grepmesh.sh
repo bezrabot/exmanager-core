@@ -63,7 +63,9 @@ gm_start() {
 # "direct" searches from the machine's shared network, as an outsider would.
 gm_search_out() {
   local u=$1 how=${2:-own}
-  local script='GREPMESH_URL=http://127.0.0.1:9419/mcp timeout 90 "$0" "$(head -n1)" 2>&1'
+  local script='q=$(head -n1)
+    GREPMESH_URL=http://127.0.0.1:9419/mcp timeout 90 "$0" tool search \
+      --args "{\"query\":\"$q\",\"hosts\":\"local\",\"wait_ms\":30000}" 2>&1'
   if [ "$how" = direct ]; then
     as "$u" bash -c "$script" "$TOOLS/grepmesh/grepmesh"
   else

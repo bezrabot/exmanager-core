@@ -33,9 +33,12 @@ vault_open() {
   as "$u" "$TOOLS/gocryptfs" -q -passfile "$KEYS/$u/key" "$c" "$OPEN/$u"
 }
 
+# From the mount table: stat-based mountpoint(1) misses a dead FUSE mount.
+vault_mounted() { awk -v m="$OPEN/$1" '$2 == m { f = 1 } END { exit !f }' /proc/mounts; }
+
 vault_close() {
   local u=$1
-  mountpoint -q "$OPEN/$u" || return 0
+  vault_mounted "$u" || return 0
   if [ "$MODE" = on ]; then
     as "$u" fusermount3 -u "$OPEN/$u" 2>/dev/null || umount -l "$OPEN/$u"
   else

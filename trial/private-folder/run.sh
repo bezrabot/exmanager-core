@@ -77,11 +77,16 @@ if gm_start alice; then
   done
   [[ $out == *"$NA"* ]]
   expect alice_grepmesh_finds_own $? "GrepMesh as alice (try $i)"
+  shown=${out//$WA/<word>}
+  echo "GrepMesh answer (word hidden): ${shown//$NA/<name>}" | head -c 1500
+  echo
   out=$(secrets "$WA" | gm_search_out bob direct)
   [[ $out != *"$NA"* ]]
   expect bob_grepmesh_blind $? "bob asks 127.0.0.1:9419: ${out:0:80}"
-  stray=$(find / /dev/shm "$DISK" -xdev -user alice -newer "$MARK" \
-    -not -path "$(cipher_dir alice)/*" -print 2>/dev/null | head -n 5)
+  # Every place alice may write to besides her folder.
+  stray=$(find /tmp /var/tmp /dev/shm /run/lock /run/user /var/crash /home/alice "$DISK" /srv \
+    -user alice -newer "$MARK" -not -path "$(cipher_dir alice)" \
+    -not -path "$(cipher_dir alice)/*" -not -path "$OPEN/alice" -print 2>/dev/null | head -n 5)
   [ -z "$stray" ]
   expect grepmesh_writes_only_inside $? "files alice's GrepMesh wrote outside the folder: ${stray:-none}"
   gm_size=$(as alice du -sb "$(gm_home alice)" | cut -f1)
@@ -135,7 +140,6 @@ err=$(as alice ls "$OPEN/alice" 2>&1 >/dev/null | head -n 1)
 ! vault_readable alice
 expect crash_folder_closed $? "after kill -9 of the folder process alice reads: ${err:-everything}"
 vault_close alice
-mountpoint -q "$OPEN/alice" && umount -l "$OPEN/alice"
 vault_fsck alice
 expect crash_fsck_clean $? "gocryptfs -fsck after the crash ($MODE)"
 vault_open alice
@@ -148,7 +152,7 @@ vault_close alice
 vault_close bob
 disk_detach
 disk_attach
-mountpoint -q "$OPEN/alice"
+vault_mounted alice
 expect restart_folder_closed $(( $? == 0 ? 1 : 0 )) "after restart alice's folder stays closed until her key is given"
 n=$(secrets "$WA" "$NA" | rg -uuu -a -l -F -f - "$DISK" "$OPEN" 2>/dev/null | wc -l)
 expect restart_disk_blind $(( n == 0 ? 0 : 1 )) "root ripgrep over the disk after restart: $n file(s)"
