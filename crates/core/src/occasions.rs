@@ -43,22 +43,25 @@ pub enum Decision {
     Leave(Standing),
 }
 
+/// A live claim holds even against the agent that made it.
+pub fn available(stored: Option<&Standing>, now: Millis) -> bool {
+    match stored {
+        None => true,
+        Some(Standing::Claimed { at, .. }) => now.saturating_sub(*at) >= CLAIM_TTL_MS,
+        Some(Standing::Said { .. }) => false,
+    }
+}
+
 /// Decides a claim against what is stored for the occasion. The caller reads,
 /// decides and stores under one lock, so of two agents only one may speak.
 pub fn claim(stored: Option<&Standing>, agent: &AgentId, now: Millis) -> Decision {
-    let taken = match stored {
-        None => None,
-        Some(Standing::Claimed { by, at }) => {
-            (by != agent && now.saturating_sub(*at) < CLAIM_TTL_MS).then_some(stored)
-        }
-        Some(Standing::Said { .. }) => Some(stored),
-    };
-    match taken.flatten() {
-        Some(standing) => Decision::Leave(standing.clone()),
-        None => Decision::Speak(Standing::Claimed {
+    if let Some(standing) = stored.filter(|_| !available(stored, now)) {
+        Decision::Leave(standing.clone())
+    } else {
+        Decision::Speak(Standing::Claimed {
             by: agent.clone(),
             at: now,
-        }),
+        })
     }
 }
 
@@ -98,9 +101,9 @@ mod tests {
     }
 
     #[test]
-    fn the_same_agent_may_retry_its_own_claim() {
+    fn the_same_agent_cannot_repeat_its_own_fresh_claim() {
         let next = claim(Some(&claimed("dot", 0)), &agent("dot"), 7);
-        assert_eq!(next, Decision::Speak(claimed("dot", 7)));
+        assert_eq!(next, Decision::Leave(claimed("dot", 0)));
     }
 
     #[test]

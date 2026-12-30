@@ -169,6 +169,7 @@ fn said_persists_text_and_late_answer_and_never_shares_undo() {
             &dot,
             &PersonId("invented-person".into()),
             "Invented message",
+            8,
         )
         .unwrap();
     assert_eq!(
@@ -210,9 +211,15 @@ fn said_persists_text_and_late_answer_and_never_shares_undo() {
             &agent("other"),
             &PersonId("invented-person".into()),
             "overwriting",
+            9,
         ),
         Err(StoreError::NotClaimed(_))
     ));
+
+    let records = store.records().unwrap().value;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].occasion, occasion);
+    assert_eq!(records[0].said_at, Some(8));
 
     // Undo reaches the earlier record even after occasion writes.
     assert!(records.undo_last().unwrap().applied);

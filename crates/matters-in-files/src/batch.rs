@@ -5,6 +5,7 @@ use crate::store::{
     SetAside, StoreError, at, expect_current, publish, read_text, stage, sync_folder,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -134,20 +135,28 @@ impl<'a> Journal<'a> {
         Ok(None)
     }
 
-    pub fn set_aside_revisions(&self) -> Result<Vec<PathBuf>> {
-        let mut kept = Vec::new();
+    /// Mark existing and newly kept intents as reported without touching them.
+    /// The caller holds the lock for this journal and reports only to its owner.
+    pub fn take_set_aside_notice(&self) -> Result<bool> {
+        let path = self.dir.join("mcp-set-aside-notices.json");
+        let previous: Option<BTreeSet<String>> = read_json(&path)?;
+        let exists = previous.is_some();
+        let mut reported = previous.unwrap_or_default();
+        let count = reported.len();
         for entry in fs::read_dir(self.dir).map_err(at(self.dir))? {
-            let path = entry.map_err(at(self.dir))?.path();
-            if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("mcp-") && name.ends_with(".set-aside.json"))
+            let name = entry.map_err(at(self.dir))?.file_name();
+            if let Some(name) = name.to_str()
+                && name.starts_with("mcp-")
+                && name.ends_with(".set-aside.json")
             {
-                kept.push(path);
+                reported.insert(name.to_owned());
             }
         }
-        kept.sort();
-        Ok(kept)
+        let changed = reported.len() != count;
+        if changed {
+            write_json(&path, &reported, exists)?;
+        }
+        Ok(changed)
     }
 
     fn target(&self, file: &Path) -> Result<PathBuf> {

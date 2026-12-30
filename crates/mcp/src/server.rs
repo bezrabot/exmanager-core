@@ -4,13 +4,13 @@
 
 use crate::book::{self, Book, Change, Edit, NewMatter, Refusal};
 use crate::callers::{Callers, OAuth};
-use crate::files::{Files, OccasionAction, Opened};
+use crate::files::{Files, Opened};
 use crate::oauth::{self, SCOPE};
 use crate::views::{self, Filter};
 use axum::extract::{Request, State};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use exmanager_core::occasions::AgentId;
+use exmanager_core::Millis;
 use exmanager_core::people::PersonId;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
@@ -22,8 +22,7 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
-use serde::Deserialize;
+use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -37,124 +36,12 @@ pub struct ExManager {
     files: Files,
     tool_router: ToolRouter<Self>,
     callers: Option<Arc<dyn Callers>>,
+    now: fn() -> Millis,
 }
 
-#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
-pub struct ListArgs {
-    /// Only the matters directly within this matter id.
-    pub within: Option<String>,
-    /// Include done and dropped matters.
-    #[serde(default)]
-    pub all_states: bool,
-}
+mod args;
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct IdArgs {
-    pub id: String,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct AddArgs {
-    /// The result, in the person's words.
-    pub title: String,
-    /// The matter it lies within.
-    pub within: Option<String>,
-    /// Due date, milliseconds since 1970 UTC.
-    pub due: Option<i64>,
-    /// `person:ID` or `group:ID`; the caller when absent.
-    pub doer: Option<String>,
-    /// `person:ID` or `group:ID`; the caller when absent.
-    pub needed_by: Option<String>,
-    /// Link to the message or call it came from.
-    pub source: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
-pub struct ChangeArgs {
-    pub id: String,
-    /// Refuse the write unless this revision from read_matter is still current.
-    pub if_revision: Option<String>,
-    pub title: Option<String>,
-    /// New due date, milliseconds since 1970 UTC.
-    pub due: Option<i64>,
-    #[serde(default)]
-    pub clear_due: bool,
-    /// `open`, `done` (close it) or `dropped`.
-    pub state: Option<String>,
-    /// Move it within this matter.
-    pub move_to: Option<String>,
-    /// Move it to the top.
-    #[serde(default)]
-    pub move_to_top: bool,
-    /// Person ids who may see it too; only its watcher shares.
-    #[serde(default)]
-    pub share_with: Vec<String>,
-    #[serde(default)]
-    pub unshare: Vec<String>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct SplitArgs {
-    pub id: String,
-    /// Titles of the steps that will lie within it.
-    pub steps: Vec<String>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct SearchArgs {
-    /// Words that must all occur in the title or source.
-    pub text: String,
-}
-
-#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
-pub struct FindsArgs {
-    /// Answer this find; without it the waiting finds are listed.
-    pub answer: Option<String>,
-    /// The person's yes (true) or no (false) to `answer`.
-    pub yes: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct OccasionArgs {
-    /// A visible matter and the stable reason for writing.
-    id: String,
-    reason: String,
-    /// `claim`, `said`, or `answered`.
-    action: String,
-    /// A stable id for this agent; required for claim and said.
-    agent: Option<String>,
-    /// The addressee for said, or the person who replied for answered.
-    to: Option<String>,
-    /// The exact message or reply already received; this tool sends nothing.
-    text: Option<String>,
-}
-
-impl OccasionArgs {
-    fn action(&self) -> Result<OccasionAction, Refusal> {
-        let invalid = || {
-            Refusal::Invalid("give a reason and use claim with agent, said with agent/to/text, or answered with to/text".into())
-        };
-        if self.reason.trim().is_empty() {
-            return Err(invalid());
-        }
-        let nonempty = |text: &Option<String>| text.clone().filter(|s| !s.trim().is_empty());
-        match (
-            self.action.as_str(),
-            nonempty(&self.agent),
-            nonempty(&self.to),
-            nonempty(&self.text),
-        ) {
-            ("claim", Some(agent), None, None) => Ok(OccasionAction::Claim(AgentId(agent))),
-            ("said", Some(agent), Some(to), Some(text)) => {
-                Ok(OccasionAction::Said(AgentId(agent), PersonId(to), text))
-            }
-            ("answered", None, Some(from), Some(text)) => {
-                Ok(OccasionAction::Answered(PersonId(from), text))
-            }
-            _ => Err(invalid()),
-        }
-    }
-}
+use args::*;
 
 fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -169,11 +56,12 @@ fn caller(parts: &http::request::Parts) -> Result<PersonId, ErrorData> {
 }
 
 impl ExManager {
-    pub fn new(files: Files) -> Self {
+    pub fn new(files: Files, now: fn() -> Millis) -> Self {
         Self {
             files,
             tool_router: Self::tool_router(),
             callers: None,
+            now,
         }
     }
 
@@ -195,6 +83,7 @@ impl ExManager {
         tokio::task::spawn_blocking(move || match files.load(&who) {
             Ok(mut opened) => {
                 let result = run(&mut opened, &who);
+                opened.report_set_aside();
                 answer(result, views::hint(&opened.book, &who), opened.warnings)
             }
             Err(error) => answer(Err(error), None, vec![]),
@@ -403,10 +292,25 @@ impl ExManager {
         Parameters(args): Parameters<OccasionArgs>,
         Extension(parts): Extension<http::request::Parts>,
     ) -> Result<CallToolResult, ErrorData> {
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = self.now;
         self.with_book(&parts, move |opened, _| {
             let action = args.action()?;
-            opened.occasion(&args.id, args.reason, action, now)
+            opened.occasion(&args.id, args.reason, action, now())
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Get and claim reminders for the signed-in person. Use a distinct stable agent id. Returns what to say and to whom; sends nothing. Confirm any outside letter with the watcher before sending. Use occasion with action=said to record what was actually said."
+    )]
+    async fn what_to_say_now(
+        &self,
+        Parameters(args): Parameters<ReminderArgs>,
+        Extension(parts): Extension<http::request::Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let now = self.now;
+        self.with_book(&parts, move |opened, _| {
+            opened.reminders(&args.agent()?, now())
         })
         .await
     }
@@ -585,6 +489,7 @@ pub async fn serve(
         Arc::new(oauth.clone()),
         oauth.challenge(),
         stop.child_token(),
+        || chrono::Utc::now().timestamp_millis(),
     )
     .merge(oauth::http::routes(oauth));
     axum::serve(listener, router)
@@ -599,8 +504,9 @@ pub fn mcp_router(
     callers: Arc<dyn Callers>,
     challenge: http::HeaderValue,
     stop: CancellationToken,
+    now: fn() -> Millis,
 ) -> axum::Router {
-    let server = ExManager::new(files).with_callers(callers.clone());
+    let server = ExManager::new(files, now).with_callers(callers.clone());
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
@@ -611,32 +517,4 @@ pub fn mcp_router(
     axum::Router::new()
         .route_service("/mcp", service)
         .layer(from_fn_with_state((callers, challenge), gate))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_occasion_requires_a_reason_and_action_specific_fields() {
-        let mut args = OccasionArgs {
-            id: "matter".into(),
-            reason: "invented due".into(),
-            action: "claim".into(),
-            agent: Some("inner".into()),
-            to: None,
-            text: None,
-        };
-        assert!(matches!(args.action(), Ok(OccasionAction::Claim(_))));
-        args.action = "said".into();
-        assert!(args.action().is_err());
-        args.to = Some("person".into());
-        args.text = Some("invented message".into());
-        assert!(matches!(args.action(), Ok(OccasionAction::Said(..))));
-        args.action = "answered".into();
-        args.agent = None;
-        assert!(matches!(args.action(), Ok(OccasionAction::Answered(..))));
-        args.reason.clear();
-        assert!(args.action().is_err());
-    }
 }

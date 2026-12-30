@@ -18,6 +18,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 14. Later: a contribution ledger as one more connection, with the employee's consent.
 15. 30 December 2026: Accept Telegram voice messages from the start, transcribe them only on the configured OpenAI-compatible server, and keep the original for another try if recognition fails.
 
+15. On 30 December 2026, the owner confirmed starting reminders over MCP: agents acting for the same person should not receive the same live or already spoken reminder twice. Getting a reminder does not send anything.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.
