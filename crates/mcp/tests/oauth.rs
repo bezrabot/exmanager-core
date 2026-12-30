@@ -45,25 +45,25 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         .tempdir()
         .unwrap();
     let person = PersonId("invented-account".into());
+    let auth_dir = dir.path().join("auth");
     let data = dir.path().join("data");
     let files = Files::open(&data).unwrap();
     let vault = data.join("private").join(&person.0);
+    let mut private_dir = std::fs::DirBuilder::new();
+    private_dir.recursive(true).mode(0o700);
+    private_dir.create(&auth_dir).unwrap();
     for folder in ["matters", "finds"] {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(vault.join(folder))
-            .unwrap();
+        private_dir.create(vault.join(folder)).unwrap();
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
-    let oauth = OAuth::open(dir.path(), &issuer, &[]).unwrap();
+    let oauth = OAuth::open(&auth_dir, &issuer, &[]).unwrap();
     let admin = |args: &[&str]| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_exmanager-mcp"))
             .args(args)
             .args([
                 "--auth-dir",
-                dir.path().to_str().unwrap(),
+                auth_dir.to_str().unwrap(),
                 "--issuer",
                 &issuer,
             ])
@@ -341,7 +341,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         tokens["access_token"].as_str().unwrap(),
         tokens["refresh_token"].as_str().unwrap(),
     ] {
-        for entry in dir.path().read_dir().unwrap() {
+        for entry in auth_dir.read_dir().unwrap() {
             let bytes = std::fs::read(entry.unwrap().path()).unwrap();
             assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
         }
