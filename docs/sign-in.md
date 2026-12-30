@@ -1,0 +1,95 @@
+# Invitation sign-in for MCP
+
+ExManager listens on `127.0.0.1` only. It does not send invitations, require
+a password, or use an outside sign-in service. The administrator who can
+run the binary and write to its authorization directory authorizes a
+**person ID**, not a name or email address. Use the same ID as in that
+person's matters; the invitation changes neither the directory of people
+nor the visibility of a matter. The MCP book is still in memory.
+
+## Run locally
+
+```sh
+install -d -m 700 "$HOME/.local/state/exmanager/auth"
+cargo run -p exmanager-mcp -- serve \
+  --auth-dir "$HOME/.local/state/exmanager/auth" --issuer http://127.0.0.1:8730
+```
+
+In another terminal, give the intended person the address
+`http://127.0.0.1:8730/mcp` (loopback is for local clients only) and give
+them the link printed by this command **privately**:
+
+```sh
+cargo run -p exmanager-mcp -- invite PERSON-ID \
+  --auth-dir "$HOME/.local/state/exmanager/auth" --issuer http://127.0.0.1:8730
+```
+
+The link is a credential. Don't forward it, put it in tickets, or run the
+command with captured stdout or shell tracing. When the client opens
+ExManager's sign-in page, the person can paste the entire invitation
+link there or open it in the same browser and choose **Use invitation**.
+Then they review the requesting app and choose **Continue** on the
+sign-in page. Opening or previewing the link does not spend it; successful
+consent does. The page is in Russian and English. The default lifetime is
+one hour; `--ttl SECONDS` sets it, up to one day.
+
+To end access for the person immediately on subsequent requests:
+
+```sh
+cargo run -p exmanager-mcp -- revoke PERSON-ID \
+  --auth-dir "$HOME/.local/state/exmanager/auth" --issuer http://127.0.0.1:8730
+```
+
+This invalidates outstanding invitations and authorization codes as well
+as access and refresh tokens. It does not interrupt a request already
+admitted or remove matters. To restore access, issue a new invitation;
+the old credentials stay unusable. There is no token-file option.
+
+## Client and public edge notes
+
+- [Current MCP authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization):
+  RFC 9728 protected-resource discovery (both `/mcp`-specific and root
+  well-known endpoints), RFC 8414 issuer metadata, authorization code
+  with mandatory PKCE `S256`, RFC 9207 issuer identification on callbacks,
+  and a single audience bound to `ISSUER/mcp`. If older clients omit
+  `resource`, it defaults to that one audience. Any other audience is
+  rejected. The sole scope is `mcp`; access to each matter is still decided
+  by ExManager's privacy rules.
+- [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+  and [ChatGPT OAuth](https://developers.openai.com/apps-sdk/build/auth/)
+  support CIMD and DCR. Use **Automatic registration (DCR)** in Claude or
+  DCR in ChatGPT without prearranged credentials. DCR is deprecated in
+  MCP 2026-07-28 but is still a compatibility path. The server accepts
+  public PKCE clients and the `client_secret_basic` and `client_secret_post`
+  methods. ChatGPT gets an HTTP discovery challenge before any private
+  response, and authenticated tool descriptions carry `_meta.securitySchemes`.
+  Return addresses must match the registered address; only the port of an
+  HTTP IP-loopback callback may vary. The consent page shows the actual
+  callback origin, not just the app's self-declared name.
+- To enable CIMD, pass `--cimd HTTPS-URL` once per trusted client metadata
+  document to `serve`. Copy the exact URL from the connector setup. Only
+  allow documents on domains you trust to serve these files publicly: the
+  server fetches only these exact URLs over HTTPS, without redirects or
+  ambient proxies. It checks document identity, structure, supported
+  authentication and callback addresses. CIMD uses the public-client
+  method `none` with PKCE; it does not implement `private_key_jwt`. With
+  no approved URL the server advertises no CIMD support. New sign-ins
+  fetch the document rather than using an old callback list.
+- The later public edge must use one HTTPS origin as `--issuer`, route
+  `/mcp`, both well-known metadata paths, `/authorize`, `/register`,
+  `/token`, `/signin` and `/signin.js` to the same loopback server, and
+  preserve the browser's `Origin` and the OAuth headers. Configure request
+  rate limits at that edge (in particular for public `/register`) and
+  do not log query strings, credential headers, or request/response
+  bodies. Changing the origin requires a new authorization directory and
+  new invitations. The edge and live Claude/ChatGPT checks are a separate
+  item.
+
+An access token lasts at most ten minutes, a code ninety seconds, and a
+refresh grant at most thirty days. Refresh rotates the credential; reuse
+of a spent refresh token ends that grant family. SQLite in the private
+directory outside Git holds hashes of invitations, codes, tokens and
+client secrets. The server doesn't log them. The authorization logic uses
+[`oxide-auth` 0.6.1](https://docs.rs/oxide-auth/0.6.1/oxide_auth/) for
+the grant, PKCE and refresh flows, with ExManager's invitation,
+transactional hash storage, and MCP discovery as adapters.

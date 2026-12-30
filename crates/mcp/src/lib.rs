@@ -3,5 +3,6 @@
 
 pub mod book;
 pub mod callers;
+mod oauth;
 pub mod server;
 pub mod views;

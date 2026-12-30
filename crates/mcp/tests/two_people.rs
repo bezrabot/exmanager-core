@@ -5,7 +5,7 @@
 use exmanager_core::matters::{Matter, MatterId, Party, State, Wait};
 use exmanager_core::people::{Directory, Group, GroupId, Membership, Person, PersonId, Role};
 use exmanager_mcp::book::{Book, Find};
-use exmanager_mcp::callers::{Callers, parse_tokens};
+use exmanager_mcp::callers::Callers;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -398,28 +398,45 @@ async fn work(url: &str, who: &str, protocol: Protocol, first: bool) -> Vec<Stri
     c.seen
 }
 
-async fn start() -> (String, CancellationToken, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("exmanager-mcp-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("tokens");
-    std::fs::write(&file, format!("{ANNA_TOKEN} anna\n{BORIS_TOKEN} boris\n")).unwrap();
-    let (tokens, warnings) = parse_tokens(&std::fs::read_to_string(&file).unwrap());
-    assert!(warnings.is_empty());
-    let callers: Arc<dyn Callers> = Arc::new(tokens);
+struct InventedCallers;
+
+impl Callers for InventedCallers {
+    fn who(&self, headers: &http::HeaderMap) -> Option<PersonId> {
+        match headers
+            .get(http::header::AUTHORIZATION)?
+            .to_str()
+            .ok()?
+            .strip_prefix("Bearer ")?
+        {
+            ANNA_TOKEN => Some(id("anna")),
+            BORIS_TOKEN => Some(id("boris")),
+            _ => None,
+        }
+    }
+}
+
+async fn start() -> (String, CancellationToken) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let stop = CancellationToken::new();
-    tokio::spawn(exmanager_mcp::server::serve(
-        listener,
+    let router = exmanager_mcp::server::mcp_router(
         book(),
-        callers,
+        Arc::new(InventedCallers),
+        http::HeaderValue::from_static("Bearer"),
         stop.clone(),
-    ));
-    (url, stop, dir)
+    );
+    let shutdown = stop.clone();
+    tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(shutdown.cancelled_owned())
+            .await
+            .unwrap();
+    });
+    (url, stop)
 }
 
 async fn two_people_keep_their_secrets(protocol: Protocol) {
-    let (url, stop, dir) = start().await;
+    let (url, stop) = start().await;
     let rounds = [
         ("anna", "boris", true),
         ("boris", "anna", true),
@@ -439,7 +456,6 @@ async fn two_people_keep_their_secrets(protocol: Protocol) {
         assert!(seen.contains(&format!("{who}-secret")));
     }
     stop.cancel();
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn capital(name: &str) -> String {
@@ -460,7 +476,7 @@ async fn two_people_over_the_2026_protocol() {
 
 #[tokio::test]
 async fn an_unknown_token_gets_nothing() {
-    let (url, stop, dir) = start().await;
+    let (url, stop) = start().await;
     for protocol in [Protocol::Old, Protocol::New] {
         for token in ["unknown-token-invented-9", ""] {
             let mut c = Client {
@@ -483,5 +499,4 @@ async fn an_unknown_token_gets_nothing() {
         }
     }
     stop.cancel();
-    std::fs::remove_dir_all(dir).unwrap();
 }

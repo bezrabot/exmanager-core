@@ -1,0 +1,421 @@
+//! An invented client takes the same HTTP route as a connector.
+use exmanager_core::people::PersonId;
+use exmanager_mcp::{book::Book, callers::OAuth, server};
+use reqwest::{Client, Response, StatusCode};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+const CALLBACK: &str = "https://example.test/connector/callback";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+async fn json_body(response: Response, status: StatusCode) -> Value {
+    assert_eq!(response.status(), status);
+    response.json().await.unwrap()
+}
+
+async fn mcp(http: &Client, url: &str, token: &str, method: &str, mut params: Value) -> Response {
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name":"invented-client","version":"1"},
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    let mut request = http
+        .post(url)
+        .bearer_auth(token)
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", method);
+    if let Some(name) = params["name"].as_str() {
+        request = request.header("Mcp-Name", name);
+    }
+    request
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let oauth = OAuth::open(dir.path(), &issuer, &[]).unwrap();
+    let admin = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_exmanager-mcp"))
+            .args(args)
+            .args([
+                "--auth-dir",
+                dir.path().to_str().unwrap(),
+                "--issuer",
+                &issuer,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "admin command failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let stop = CancellationToken::new();
+    let server = tokio::spawn(server::serve(
+        listener,
+        Book::default(),
+        oauth.clone(),
+        stop.clone(),
+    ));
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let resource = format!("{issuer}/mcp");
+    let denied = http.post(&resource).send().await.unwrap();
+    assert_eq!(denied.status(), 401);
+    let challenge = denied.headers()["www-authenticate"].to_str().unwrap();
+    let metadata_url = challenge.split('"').nth(1).unwrap();
+    assert_eq!(
+        metadata_url,
+        format!("{issuer}/.well-known/oauth-protected-resource/mcp")
+    );
+    let metadata = json_body(http.get(metadata_url).send().await.unwrap(), StatusCode::OK).await;
+    assert_eq!(metadata["resource"], resource);
+    assert_eq!(metadata["authorization_servers"], json!([issuer]));
+    let metadata = json_body(
+        http.get(format!("{issuer}/.well-known/oauth-authorization-server"))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        metadata["code_challenge_methods_supported"],
+        json!(["S256"])
+    );
+    let registration = metadata["registration_endpoint"].as_str().unwrap();
+    let authorization = metadata["authorization_endpoint"].as_str().unwrap();
+    let token = metadata["token_endpoint"].as_str().unwrap();
+    let register =
+        |uri: &str| {
+            http.post(registration).json(&json!({
+        "client_name": "Invented connector", "redirect_uris": [uri],
+        "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"]
+    })).send()
+        };
+    assert_eq!(
+        register("https://example.test/cb#fragment")
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let client = json_body(register(CALLBACK).await.unwrap(), StatusCode::CREATED).await;
+    let client = client["client_id"].as_str().unwrap();
+    let person = PersonId("invented-account".into());
+    let invitation = admin(&["invite", &person.0]);
+    let old = admin(&["invite", &person.0, "--ttl", "0"]);
+    let invite = Url::parse(&invitation).unwrap();
+    assert_eq!(invite.path(), "/signin");
+    let page = http
+        .get(&invitation)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("lang=\"ru\"") && page.contains("lang=\"en\""));
+    let stage = http
+        .post(format!("{issuer}/signin"))
+        .header("Origin", &issuer)
+        .form(&[("invitation", invite.fragment().unwrap())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stage.status(), 200);
+    let cookie = stage.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let params = |redirect| {
+        [
+            ("client_id", client),
+            ("redirect_uri", redirect),
+            ("code_challenge", CHALLENGE),
+            ("code_challenge_method", "S256"),
+            ("state", "invented-state"),
+            ("resource", resource.as_str()),
+            ("response_type", "code"),
+        ]
+    };
+    let foreign = http
+        .get(authorization)
+        .query(&params("https://foreign.test/elsewhere"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), 400);
+    assert!(!foreign.headers().contains_key("location"));
+    let start = http
+        .get(authorization)
+        .query(&params(CALLBACK))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start.status(), 200);
+    let consent = |link: &str| {
+        let mut fields = params(CALLBACK).to_vec();
+        fields.push(("invitation", link));
+        http.post(authorization)
+            .header("Origin", &issuer)
+            .form(&fields)
+            .send()
+    };
+    assert_eq!(consent(&old).await.unwrap().status(), 400);
+    let login = http
+        .post(authorization)
+        .header("Origin", &issuer)
+        .header("Cookie", cookie)
+        .form(&params(CALLBACK))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), 302);
+    let code = |redirect: Response| {
+        assert_eq!(redirect.status(), 302);
+        let target = Url::parse(redirect.headers()["location"].to_str().unwrap()).unwrap();
+        assert_eq!(target.origin(), Url::parse(CALLBACK).unwrap().origin());
+        let params: std::collections::HashMap<_, _> = target.query_pairs().into_owned().collect();
+        assert_eq!(params["state"], "invented-state");
+        assert_eq!(params["iss"], issuer);
+        params["code"].clone()
+    };
+    let first = code(login);
+    assert_eq!(consent(&invitation).await.unwrap().status(), 400);
+    let exchange = |code: &str, verifier: &str, audience: &str| {
+        http.post(token)
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("client_id", client),
+                ("redirect_uri", CALLBACK),
+                ("code_verifier", verifier),
+                ("resource", audience),
+            ])
+            .send()
+    };
+    assert_eq!(
+        exchange(&first, &"x".repeat(43), &resource)
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        exchange(&first, VERIFIER, &resource)
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let second = code(consent(&admin(&["invite", &person.0])).await.unwrap());
+    assert_eq!(
+        exchange(&second, VERIFIER, "https://other.test/mcp")
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let tokens = json_body(
+        exchange(&second, VERIFIER, &resource).await.unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    let access = tokens["access_token"].as_str().unwrap();
+    let refresh_token = tokens["refresh_token"].as_str().unwrap();
+    assert!(tokens["expires_in"].as_u64().unwrap() <= 600);
+    let tools = json_body(
+        mcp(&http, &resource, access, "tools/list", json!({})).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        tools["result"]["tools"][0]["_meta"]["securitySchemes"][0]["type"],
+        "oauth2"
+    );
+    let added = json_body(
+        mcp(
+            &http,
+            &resource,
+            access,
+            "tools/call",
+            json!({"name":"add_matter","arguments":{"title":"Make a paper model"}}),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let matter: Value =
+        serde_json::from_str(added["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(matter["changed"][0]["watcher"], "invented-account");
+
+    let refresh = |credential: &str| {
+        http.post(token)
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("client_id", client),
+                ("refresh_token", credential),
+                ("resource", resource.as_str()),
+            ])
+            .send()
+    };
+    let rotated = json_body(refresh(refresh_token).await.unwrap(), StatusCode::OK).await;
+    assert_ne!(tokens["refresh_token"], rotated["refresh_token"]);
+    let next_access = rotated["access_token"].as_str().unwrap();
+    assert_eq!(
+        mcp(&http, &resource, next_access, "tools/list", json!({}))
+            .await
+            .status(),
+        200
+    );
+    // Replaying the old refresh token ends that grant family.
+    assert_eq!(refresh(refresh_token).await.unwrap().status(), 400);
+    assert_eq!(
+        mcp(&http, &resource, next_access, "tools/list", json!({}))
+            .await
+            .status(),
+        401
+    );
+
+    let last = code(consent(&admin(&["invite", &person.0])).await.unwrap());
+    let tokens = json_body(
+        exchange(&last, VERIFIER, &resource).await.unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    let outstanding = code(consent(&admin(&["invite", &person.0])).await.unwrap());
+    let pending = admin(&["invite", &person.0]);
+    for secret in [
+        invite.fragment().unwrap(),
+        &first,
+        tokens["access_token"].as_str().unwrap(),
+        tokens["refresh_token"].as_str().unwrap(),
+    ] {
+        for entry in dir.path().read_dir().unwrap() {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+    }
+    admin(&["revoke", &person.0]);
+    assert_eq!(
+        mcp(
+            &http,
+            &resource,
+            tokens["access_token"].as_str().unwrap(),
+            "tools/list",
+            json!({})
+        )
+        .await
+        .status(),
+        401
+    );
+    assert_eq!(
+        refresh(tokens["refresh_token"].as_str().unwrap())
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(consent(&pending).await.unwrap().status(), 400);
+    assert_eq!(
+        exchange(&outstanding, VERIFIER, &resource)
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+
+    // A confidential connector still needs PKCE and an invitation, and it
+    // must authenticate again to refresh the grant.
+    for method in ["client_secret_basic", "client_secret_post"] {
+        let client_record = json_body(
+            http.post(registration)
+                .json(&json!({
+                    "redirect_uris": [CALLBACK], "token_endpoint_auth_method": method,
+                }))
+                .send()
+                .await
+                .unwrap(),
+            StatusCode::CREATED,
+        )
+        .await;
+        let client_id = client_record["client_id"].as_str().unwrap();
+        let client_secret = client_record["client_secret"].as_str().unwrap();
+        let link = admin(&["invite", &person.0]);
+        let mut form = params(CALLBACK).to_vec();
+        form[0].1 = client_id;
+        form.push(("invitation", &link));
+        let code = code(
+            http.post(authorization)
+                .header("Origin", &issuer)
+                .form(&form)
+                .send()
+                .await
+                .unwrap(),
+        );
+        let authenticate = |fields: &[(&str, &str)]| {
+            let mut form: Vec<_> = fields
+                .iter()
+                .map(|(key, value)| (*key, (*value).to_owned()))
+                .collect();
+            if method == "client_secret_basic" {
+                http.post(token)
+                    .basic_auth(client_id, Some(client_secret))
+                    .form(&form)
+            } else {
+                form.push(("client_id", client_id.to_owned()));
+                form.push(("client_secret", client_secret.to_owned()));
+                http.post(token).form(&form)
+            }
+        };
+        let tokens = json_body(
+            authenticate(&[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", CALLBACK),
+                ("code_verifier", VERIFIER),
+            ])
+            .send()
+            .await
+            .unwrap(),
+            StatusCode::OK,
+        )
+        .await;
+        let refresh = tokens["refresh_token"].as_str().unwrap();
+        let form = [("grant_type", "refresh_token"), ("refresh_token", refresh)];
+        assert_eq!(
+            http.post(token)
+                .form(&[form[0], form[1], ("client_id", client_id)])
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        json_body(authenticate(&form).send().await.unwrap(), StatusCode::OK).await;
+    }
+
+    stop.cancel();
+    server.await.unwrap().unwrap();
+}
