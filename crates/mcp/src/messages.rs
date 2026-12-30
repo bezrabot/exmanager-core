@@ -379,7 +379,7 @@ mod tests {
         let promises = ["first invented promise".to_owned(), "  ".to_owned()];
         let edit = finds(&person, &id, LINK, &promises, 42);
         assert!(edit.matters.is_empty());
-        let finds: Vec<&Find> = edit
+        let made: Vec<&Find> = edit
             .finds
             .iter()
             .map(|change| match change {
@@ -387,12 +387,12 @@ mod tests {
                 FindChange::Answered { .. } => panic!("a new find was expected"),
             })
             .collect();
-        assert_eq!(finds.len(), 1);
-        assert_eq!(finds[0].text, "first invented promise");
-        assert_eq!(finds[0].source, LINK);
-        assert_eq!(finds[0].person, person);
-        assert_eq!(finds[0].found_at, 42);
-        assert_eq!(finds[0].answer, None);
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].text, "first invented promise");
+        assert_eq!(made[0].source, LINK);
+        assert_eq!(made[0].person, person);
+        assert_eq!(made[0].found_at, 42);
+        assert_eq!(made[0].answer, None);
         assert_eq!(
             finds(&person, &id, LINK, &["second".to_owned()], 1)
                 .finds
