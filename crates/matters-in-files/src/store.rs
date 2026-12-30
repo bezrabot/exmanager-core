@@ -16,6 +16,8 @@ pub enum StoreError {
     InvalidId(String),
     WrongFile(PathBuf),
     Conflict(PathBuf),
+    NotClaimed(PathBuf),
+    AlreadyAnswered(PathBuf),
 }
 
 impl fmt::Display for StoreError {
@@ -33,6 +35,8 @@ impl fmt::Display for StoreError {
                 "{} changed on disk; reload before writing",
                 path.display()
             ),
+            Self::NotClaimed(path) => write!(f, "{} has no claim by this agent", path.display()),
+            Self::AlreadyAnswered(path) => write!(f, "{} already has an answer", path.display()),
         }
     }
 }
@@ -165,7 +169,8 @@ impl<T: Record> Store<T> {
         let id = document.record.id();
         let file = file_name(id)?;
         let text = record_to_text(document).map_err(StoreError::Encode)?;
-        let (history, set_aside) = History::open(&self.root)?;
+        let history = History::open(&self.root)?;
+        let set_aside = history.set_aside;
         history.commit(Change {
             file,
             before: None,
@@ -186,7 +191,8 @@ impl<T: Record> Store<T> {
         }
         let after = format_document(&record, &snapshot.document.extra, &snapshot.document.body)
             .map_err(StoreError::Encode)?;
-        let (history, set_aside) = History::open(&self.root)?;
+        let history = History::open(&self.root)?;
+        let set_aside = history.set_aside;
         history.commit(Change {
             file,
             before: Some(snapshot.text.clone()),
@@ -203,19 +209,7 @@ impl<T: Record> Store<T> {
     /// is itself recorded, so applying it twice redoes the original change.
     /// Reports `applied == false` when there is nothing to undo.
     pub fn undo_last(&self) -> Result<Committed> {
-        let (history, set_aside) = History::open(&self.root)?;
-        let Some(number) = history.latest()? else {
-            return Ok(Committed {
-                applied: false,
-                set_aside,
-            });
-        };
-        let change = read_change(&history.revision(number))?;
-        history.commit(change.reversed())?;
-        Ok(Committed {
-            applied: true,
-            set_aside,
-        })
+        undo_last(&self.root)
     }
 
     fn read(&self, path: &Path) -> Result<Snapshot<T>> {
@@ -244,10 +238,10 @@ fn file_name(id: &str) -> Result<String> {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Change {
-    file: String,
-    before: Option<String>,
-    after: Option<String>,
+pub(crate) struct Change {
+    pub(crate) file: String,
+    pub(crate) before: Option<String>,
+    pub(crate) after: Option<String>,
 }
 
 impl Change {
@@ -262,14 +256,17 @@ impl Change {
 
 /// The folder lock covers both the prepared change and its immutable revision.
 /// After an interruption, only the prepared entry needs reconciliation.
-struct History<'a> {
+pub(crate) struct History<'a> {
     root: &'a Path,
     directory: PathBuf,
     _lock: File,
+    /// A prepared change set aside while opening, because its file was
+    /// hand-edited after the interruption.
+    pub(crate) set_aside: Option<SetAside>,
 }
 
 impl<'a> History<'a> {
-    fn open(root: &'a Path) -> Result<(Self, Option<SetAside>)> {
+    pub(crate) fn open(root: &'a Path) -> Result<Self> {
         let directory = root.join(".history");
         let mut builder = DirBuilder::new();
         #[cfg(unix)]
@@ -299,24 +296,25 @@ impl<'a> History<'a> {
             .open(&path)
             .map_err(at(&path))?;
         lock.lock().map_err(at(&path))?;
-        let history = Self {
+        let mut history = Self {
             root,
             directory,
             _lock: lock,
+            set_aside: None,
         };
-        let set_aside = history.recover_pending()?;
-        Ok((history, set_aside))
+        history.recover_pending()?;
+        Ok(history)
     }
 
     fn pending(&self) -> PathBuf {
         self.directory.join("pending.json")
     }
 
-    fn revision(&self, number: u64) -> PathBuf {
+    pub(crate) fn revision(&self, number: u64) -> PathBuf {
         self.directory.join(format!("{number}.json"))
     }
 
-    fn latest(&self) -> Result<Option<u64>> {
+    pub(crate) fn latest(&self) -> Result<Option<u64>> {
         let mut latest = None;
         for entry in fs::read_dir(&self.directory).map_err(at(&self.directory))? {
             let path = entry.map_err(at(&self.directory))?.path();
@@ -346,35 +344,49 @@ impl<'a> History<'a> {
         Ok(self.revision(next))
     }
 
-    fn recover_pending(&self) -> Result<Option<SetAside>> {
+    fn recover_pending(&mut self) -> Result<()> {
         let pending = self.pending();
         let Some(text) = read_text(&pending)? else {
-            return Ok(None);
+            return Ok(());
         };
         let change = parse_change(&text, &pending)?;
         let target = self.root.join(&change.file);
         let actual = read_text(&target)?;
         if actual == change.after {
-            self.finish(&pending, &self.next_revision()?)?;
-            Ok(None)
+            let revision = self.next_revision()?;
+            self.finish(&pending, &revision)
         } else if actual == change.before {
             fs::remove_file(&pending).map_err(at(&pending))?;
-            sync_folder(&self.directory)?;
-            Ok(None)
+            sync_folder(&self.directory)
         } else {
             // The person edited the file while the program was down: keep the
             // interrupted change readable as a revision and let every write
             // resume without touching the hand edit.
             let revision = self.next_revision()?;
             self.finish(&pending, &revision)?;
-            Ok(Some(SetAside {
+            self.set_aside = Some(SetAside {
                 file: target,
                 kept_at: revision,
-            }))
+            });
+            Ok(())
         }
     }
 
-    fn commit(&self, change: Change) -> Result<()> {
+    /// Atomically replace an occasion without adding it to record undo.
+    pub(crate) fn write_untracked(
+        &self,
+        file: &str,
+        before: Option<&str>,
+        after: &str,
+    ) -> Result<()> {
+        let target = self.root.join(file);
+        expect_current(&target, before)?;
+        let staged = stage(self.root, after.as_bytes())?;
+        publish(staged, &target, before.is_some())?;
+        sync_folder(self.root)
+    }
+
+    pub(crate) fn commit(&self, change: Change) -> Result<()> {
         let target = self.root.join(&change.file);
         expect_current(&target, change.before.as_deref())?;
         if change.before == change.after {
@@ -408,15 +420,49 @@ impl<'a> History<'a> {
     }
 }
 
+pub(crate) fn undo_last(root: &Path) -> Result<Committed> {
+    let history = History::open(root)?;
+    let set_aside = history.set_aside;
+    let Some(number) = history.latest()? else {
+        return Ok(Committed {
+            applied: false,
+            set_aside,
+        });
+    };
+    let change = read_change(&history.revision(number))?;
+    history.commit(change.reversed())?;
+    Ok(Committed {
+        applied: true,
+        set_aside,
+    })
+}
+
 fn parse_change(text: &str, path: &Path) -> Result<Change> {
     let change: Change = serde_json::from_str(text)
         .map_err(|error| at(path)(io::Error::new(io::ErrorKind::InvalidData, error)))?;
-    let id = change.file.strip_suffix(".md").unwrap_or("");
-    file_name(id)?;
+    validate_change_file(&change.file)?;
     Ok(change)
 }
 
-fn read_change(path: &Path) -> Result<Change> {
+fn validate_change_file(file: &str) -> Result<()> {
+    let path = Path::new(file);
+    if path.file_name().and_then(OsStr::to_str) != Some(file)
+        || file.is_empty()
+        || matches!(file, "." | "..")
+        || file.contains(['/', '\\', ':'])
+        || file.chars().any(char::is_control)
+        || path.file_stem().is_none_or(|stem| stem.is_empty())
+        || !matches!(
+            path.extension().and_then(OsStr::to_str),
+            Some("md" | "json")
+        )
+    {
+        return Err(StoreError::InvalidId(file.into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn read_change(path: &Path) -> Result<Change> {
     let text = read_text(path)?.ok_or_else(|| at(path)(io::ErrorKind::NotFound.into()))?;
     parse_change(&text, path)
 }
@@ -428,7 +474,7 @@ fn at(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
     }
 }
 
-fn read_text(path: &Path) -> Result<Option<String>> {
+pub(crate) fn read_text(path: &Path) -> Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => fs::read_to_string(path).map(Some).map_err(at(path)),
         Ok(_) => Err(at(path)(io::Error::new(

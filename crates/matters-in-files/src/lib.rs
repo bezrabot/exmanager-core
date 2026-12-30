@@ -1,8 +1,10 @@
 //! Markdown records with YAML front matter. Give each [`Store`] a folder
 //! already authorized for its caller; this crate does not grant access.
 
+mod occasions;
 mod store;
 
+pub use occasions::OccasionStore;
 pub use store::{Committed, Load, LoadIssue, SetAside, Snapshot, Store, StoreError};
 
 use exmanager_core::matters::Matter;
