@@ -7,6 +7,7 @@ use crate::oauth;
 use axum::extract::{Request, State};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
+use exmanager_core::Millis;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use std::sync::Arc;
@@ -67,6 +68,7 @@ pub async fn serve(
         Arc::new(oauth.clone()),
         oauth.challenge(),
         stop.child_token(),
+        || chrono::Utc::now().timestamp_millis(),
     )
     .merge(oauth::http::routes(oauth));
     axum::serve(listener, router)
@@ -81,8 +83,9 @@ pub fn mcp_router(
     callers: Arc<dyn Callers>,
     challenge: http::HeaderValue,
     stop: CancellationToken,
+    now: fn() -> Millis,
 ) -> axum::Router {
-    let server = ExManager::new(files).with_callers(callers.clone());
+    let server = ExManager::new(files, now).with_callers(callers.clone());
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)

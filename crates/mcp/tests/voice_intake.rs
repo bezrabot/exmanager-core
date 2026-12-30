@@ -163,6 +163,7 @@ async fn voice_intake_retries_across_restarts_without_duplicates_or_leaks() {
         Arc::new(TestCallers),
         http::HeaderValue::from_static("Bearer"),
         stop.child_token(),
+        || 0,
     )
     .merge(Router::new().route("/audio/transcriptions", post(handler)));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

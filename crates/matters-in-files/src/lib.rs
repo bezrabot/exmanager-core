@@ -5,7 +5,7 @@ pub mod batch;
 mod occasions;
 mod store;
 
-pub use occasions::{OccasionStore, Reported};
+pub use occasions::{OccasionStore, RecordedOccasion, Reported};
 pub use store::{Committed, Load, LoadIssue, SetAside, Snapshot, Store, StoreError, file_name};
 
 use exmanager_core::matters::Matter;

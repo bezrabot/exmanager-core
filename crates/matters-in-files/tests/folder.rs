@@ -124,6 +124,12 @@ fn load_reports_set_aside_and_undo_does_not_apply_it() {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::<Matter>::new(folder.path());
     store.create(&Document::new(case_matter())).unwrap();
+    store
+        .create(&Document::new(Matter {
+            id: MatterId("unrelated".into()),
+            ..case_matter()
+        }))
+        .unwrap();
     let path = folder.path().join("case-7.md");
     let before = fs::read_to_string(&path).unwrap();
     let after = before.replace("First result", "Interrupted result");
@@ -138,8 +144,9 @@ fn load_reports_set_aside_and_undo_does_not_apply_it() {
     let load = store.load().unwrap();
     let report = load.set_aside.unwrap();
     assert_eq!(report.file, path);
-    assert_eq!(report.kept_at.file_name().unwrap(), "2.set-aside.json");
-    assert!(matches!(store.undo_last(), Err(StoreError::Conflict(_))));
+    assert_eq!(report.kept_at.file_name().unwrap(), "3.set-aside.json");
+    assert!(store.undo_last().unwrap().applied);
+    assert!(!folder.path().join("unrelated.md").exists());
     // Later successful changes can be undone, but the interrupted one cannot.
     store
         .create(&Document::new(Matter {

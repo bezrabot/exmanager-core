@@ -56,7 +56,7 @@ fn two_processes_have_exactly_one_speaker_for_the_same_occasion() {
 
     let folder = tempdir().unwrap();
     let executable = env::current_exe().unwrap();
-    let occasion = occasion(0);
+    let store = OccasionStore::new(folder.path());
 
     for round in 0..30 {
         let mut children = Vec::new();
@@ -86,12 +86,11 @@ fn two_processes_have_exactly_one_speaker_for_the_same_occasion() {
                 .count();
         }
         assert_eq!(speakers, 1, "round {round}");
+        assert!(matches!(
+            store.read(&occasion(round)).unwrap(),
+            Some(Standing::Claimed { .. })
+        ));
     }
-
-    assert!(matches!(
-        OccasionStore::new(folder.path()).read(&occasion).unwrap(),
-        Some(Standing::Claimed { .. })
-    ));
 }
 
 #[test]
@@ -169,6 +168,7 @@ fn said_persists_text_and_late_answer_and_never_shares_undo() {
             &dot,
             &PersonId("invented-person".into()),
             "Invented message",
+            8,
         )
         .unwrap();
     assert_eq!(
@@ -210,9 +210,15 @@ fn said_persists_text_and_late_answer_and_never_shares_undo() {
             &agent("other"),
             &PersonId("invented-person".into()),
             "overwriting",
+            9,
         ),
         Err(StoreError::NotClaimed(_))
     ));
+
+    let recorded_occasions = store.records().unwrap().value;
+    assert_eq!(recorded_occasions.len(), 1);
+    assert_eq!(recorded_occasions[0].occasion, occasion);
+    assert_eq!(recorded_occasions[0].said_at, Some(8));
 
     // Undo reaches the earlier record even after occasion writes.
     assert!(records.undo_last().unwrap().applied);
@@ -247,8 +253,8 @@ fn process_claim_worker() {
         std::process::abort();
     }
 
-    let round = env::var("OCCASION_ROUND").unwrap().parse::<i64>().unwrap();
-    let decision = store.claim(&occasion(0), &agent, round).unwrap().value;
+    let round = env::var("OCCASION_ROUND").unwrap().parse().unwrap();
+    let decision = store.claim(&occasion(round), &agent, 0).unwrap().value;
     if matches!(decision, Decision::Speak(_)) {
         println!("OCCASION_SPEAK");
     }
