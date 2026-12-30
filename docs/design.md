@@ -64,7 +64,7 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 - One file per matter: goal, decisions, who waits for whom, next step, links to messages. The agent starts fresh, reads it, works, writes the result back.
 - Exact search (GrepMesh) is required. Search by meaning runs beside it with about two seconds to answer; without it the agent goes on and says so.
 - Every find has a source and a date; a guess differs from a confirmed fact.
-- Each person has an encrypted folder and key on the server, opened only for that person's processes, with their own search inside. Index and vectors lie in the same folder. A shared group has its own folder. *To be tried first.*
+- Each person has an encrypted folder and key on the server, opened only for that person's processes, with their own search inside. Index and vectors lie in the same folder. A shared group has its own folder. Tried with two invented people: [private-folder-trial.md](private-folder-trial.md).
 - The server's owner with full rights can still reach an open folder on purpose; this protects from accidents, other agents and lost disks.
 - Memory is measured by 30 real questions with known answers; the questions stay outside the repository.
 

@@ -133,7 +133,7 @@ as alice python3 "$TOOLS/notes.py" bulk "$OPEN/alice/crash" 1000 3 crash
 as alice sync
 as alice bash -c 'cd "$0" && find . -type f -print0 | sort -z | xargs -0 sha256sum' "$OPEN/alice/crash" >"$W/manifest"
 record crash_files_before info "$(wc -l <"$W/manifest") files synced and hashed"
-as alice bash -c 'mkdir -p "$0/inflight"; i=0
+as alice timeout 20 bash -c 'mkdir -p "$0/inflight"; i=0
   while [ $i -lt 1000000 ]; do head -c 3000 /dev/urandom >"$0/inflight/f$i" 2>/dev/null || exit 0; i=$((i+1)); done' \
   "$OPEN/alice" &
 writer=$!
