@@ -63,8 +63,26 @@ pub struct Snapshot<T> {
 }
 
 impl<T> Snapshot<T> {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     pub fn document(&self) -> &Document<T> {
         &self.document
+    }
+}
+
+impl<T: Record> Snapshot<T> {
+    pub fn replacement(&self, record: &T) -> Result<String> {
+        if record.id() != self.document.record.id() {
+            return Err(StoreError::WrongFile(self.path.clone()));
+        }
+        format_document(record, &self.document.extra, &self.document.body)
+            .map_err(StoreError::Encode)
     }
 }
 
@@ -78,6 +96,7 @@ pub struct LoadIssue {
 pub struct Load<T> {
     pub records: Vec<Snapshot<T>>,
     pub issues: Vec<LoadIssue>,
+    pub set_aside: Option<SetAside>,
 }
 
 /// A prepared change from an interrupted write that could neither be applied
@@ -136,9 +155,18 @@ impl<T: Record> Store<T> {
     /// Read all Markdown files, reporting individual failures without losing
     /// the valid records. The history directory is not part of the records.
     pub fn load(&self) -> Result<Load<T>> {
+        let mut history = History::open(&self.root)?;
+        let mut load = self.scan()?;
+        load.set_aside = history.set_aside.take();
+        Ok(load)
+    }
+
+    /// Scan a folder whose journal, if any, is managed separately.
+    pub fn scan(&self) -> Result<Load<T>> {
         let mut load = Load {
             records: Vec::new(),
             issues: Vec::new(),
+            set_aside: None,
         };
         for entry in fs::read_dir(&self.root).map_err(at(&self.root))? {
             let path = match entry {
@@ -188,8 +216,7 @@ impl<T: Record> Store<T> {
         if record.id() != snapshot.document.record.id() || self.root.join(&file) != snapshot.path {
             return Err(StoreError::WrongFile(snapshot.path.clone()));
         }
-        let after = format_document(&record, &snapshot.document.extra, &snapshot.document.body)
-            .map_err(StoreError::Encode)?;
+        let after = snapshot.replacement(&record)?;
         let history = History::open(&self.root)?;
         history.commit(Change {
             file,
@@ -224,7 +251,7 @@ impl<T: Record> Store<T> {
     }
 }
 
-fn file_name(id: &str) -> Result<String> {
+pub fn file_name(id: &str) -> Result<String> {
     if id.is_empty()
         || matches!(id, "." | "..")
         || id.contains(['/', '\\', ':'])
@@ -312,15 +339,20 @@ impl<'a> History<'a> {
         self.directory.join(format!("{number}.json"))
     }
 
-    pub(crate) fn latest(&self) -> Result<Option<u64>> {
+    fn latest(&self) -> Result<Option<u64>> {
         let mut latest = None;
         for entry in fs::read_dir(&self.directory).map_err(at(&self.directory))? {
             let path = entry.map_err(at(&self.directory))?.path();
-            if path.extension() == Some(OsStr::new("json"))
-                && let Some(number) = path
-                    .file_stem()
-                    .and_then(OsStr::to_str)
-                    .and_then(|s| s.parse::<u64>().ok())
+            if let Some(number) = path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .and_then(|name| name.strip_suffix(".json"))
+                .and_then(|stem| {
+                    stem.strip_suffix(".set-aside")
+                        .unwrap_or(stem)
+                        .parse::<u64>()
+                        .ok()
+                })
             {
                 latest = latest.max(Some(number));
             }
@@ -360,7 +392,7 @@ impl<'a> History<'a> {
             // The person edited the file while the program was down: keep the
             // interrupted change readable as a revision and let every write
             // resume without touching the hand edit.
-            let revision = self.next_revision()?;
+            let revision = self.next_revision()?.with_extension("set-aside.json");
             self.finish(&pending, &revision)?;
             self.set_aside = Some(SetAside {
                 file: target,
@@ -426,7 +458,13 @@ pub(crate) fn undo_last(root: &Path) -> Result<Committed> {
             set_aside: history.set_aside,
         });
     };
-    let change = read_change(&history.revision(number))?;
+    let revision = history.revision(number);
+    let aside = revision.with_extension("set-aside.json");
+    if read_text(&aside)?.is_some() {
+        let change = read_change(&aside)?;
+        return Err(StoreError::Conflict(root.join(change.file)));
+    }
+    let change = read_change(&revision)?;
     history.commit(change.reversed())?;
     Ok(Committed {
         applied: true,
@@ -464,7 +502,7 @@ pub(crate) fn read_change(path: &Path) -> Result<Change> {
     parse_change(&text, path)
 }
 
-fn at(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
+pub(crate) fn at(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
     |source| StoreError::Io {
         path: path.to_owned(),
         source,
@@ -483,21 +521,25 @@ pub(crate) fn read_text(path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn expect_current(path: &Path, expected: Option<&str>) -> Result<()> {
-    if read_text(path)?.as_deref() != expected {
-        return Err(StoreError::Conflict(path.to_owned()));
+pub(crate) fn expect_current(path: &Path, expected: Option<&str>) -> Result<()> {
+    match read_text(path) {
+        Ok(text) if text.as_deref() == expected => Ok(()),
+        Ok(_) => Err(StoreError::Conflict(path.to_owned())),
+        Err(StoreError::Io { source, .. }) if source.kind() == io::ErrorKind::InvalidData => {
+            Err(StoreError::Conflict(path.to_owned()))
+        }
+        Err(error) => Err(error),
     }
-    Ok(())
 }
 
-fn stage(folder: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
+pub(crate) fn stage(folder: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
     let mut temp = NamedTempFile::new_in(folder).map_err(at(folder))?;
     temp.write_all(bytes).map_err(at(folder))?;
     temp.as_file().sync_all().map_err(at(folder))?;
     Ok(temp)
 }
 
-fn publish(temp: NamedTempFile, path: &Path, replace: bool) -> Result<()> {
+pub(crate) fn publish(temp: NamedTempFile, path: &Path, replace: bool) -> Result<()> {
     let result = if replace {
         temp.persist(path)
     } else {
@@ -512,7 +554,7 @@ fn publish(temp: NamedTempFile, path: &Path, replace: bool) -> Result<()> {
     })
 }
 
-fn sync_folder(path: &Path) -> Result<()> {
+pub(crate) fn sync_folder(path: &Path) -> Result<()> {
     if cfg!(unix) {
         File::open(path)
             .and_then(|dir| dir.sync_all())

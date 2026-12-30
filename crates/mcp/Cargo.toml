@@ -19,6 +19,7 @@ sha2 = "0.10"
 subtle = "2"
 url = "2"
 exmanager-core = { path = "../core" }
+matters-in-files = { path = "../matters-in-files" }
 http = "1"
 rmcp = { version = "3.17.1", features = ["server", "macros", "transport-streamable-http-server"] }
 serde = { version = "1", features = ["derive"] }

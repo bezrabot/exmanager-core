@@ -1,14 +1,16 @@
 //! The imperative shell: MCP tools over HTTP. Each tool finds out who calls,
 //! asks the pure functions in [`crate::book`] and [`crate::views`], and keeps
-//! the book and the way back in memory.
+//! the book and the way back in the authorized file folders.
 
 use crate::book::{self, Book, Change, Edit, NewMatter, Refusal};
 use crate::callers::{Callers, OAuth};
+use crate::files::{Files, OccasionAction, Opened};
 use crate::oauth::{self, SCOPE};
 use crate::views::{self, Filter};
 use axum::extract::{Request, State};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
+use exmanager_core::occasions::AgentId;
 use exmanager_core::people::PersonId;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
@@ -22,7 +24,7 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
@@ -30,16 +32,9 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Debug)]
 struct Caller(PersonId);
 
-#[derive(Default)]
-struct Shared {
-    book: Book,
-    /// Every applied edit with its author, the newest last.
-    journal: Vec<(PersonId, Edit)>,
-}
-
 #[derive(Clone)]
 pub struct ExManager {
-    shared: Arc<Mutex<Shared>>,
+    files: Files,
     tool_router: ToolRouter<Self>,
     callers: Option<Arc<dyn Callers>>,
 }
@@ -77,6 +72,8 @@ pub struct AddArgs {
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct ChangeArgs {
     pub id: String,
+    /// Refuse the write unless this revision from read_matter is still current.
+    pub if_revision: Option<String>,
     pub title: Option<String>,
     /// New due date, milliseconds since 1970 UTC.
     pub due: Option<i64>,
@@ -117,6 +114,48 @@ pub struct FindsArgs {
     pub yes: Option<bool>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct OccasionArgs {
+    /// A visible matter and the stable reason for writing.
+    id: String,
+    reason: String,
+    /// `claim`, `said`, or `answered`.
+    action: String,
+    /// A stable id for this agent; required for claim and said.
+    agent: Option<String>,
+    /// The addressee for said, or the person who replied for answered.
+    to: Option<String>,
+    /// The exact message or reply already received; this tool sends nothing.
+    text: Option<String>,
+}
+
+impl OccasionArgs {
+    fn action(&self) -> Result<OccasionAction, Refusal> {
+        let invalid = || {
+            Refusal::Invalid("give a reason and use claim with agent, said with agent/to/text, or answered with to/text".into())
+        };
+        if self.reason.trim().is_empty() {
+            return Err(invalid());
+        }
+        let nonempty = |text: &Option<String>| text.clone().filter(|s| !s.trim().is_empty());
+        match (
+            self.action.as_str(),
+            nonempty(&self.agent),
+            nonempty(&self.to),
+            nonempty(&self.text),
+        ) {
+            ("claim", Some(agent), None, None) => Ok(OccasionAction::Claim(AgentId(agent))),
+            ("said", Some(agent), Some(to), Some(text)) => {
+                Ok(OccasionAction::Said(AgentId(agent), PersonId(to), text))
+            }
+            ("answered", None, Some(from), Some(text)) => {
+                Ok(OccasionAction::Answered(PersonId(from), text))
+            }
+            _ => Err(invalid()),
+        }
+    }
+}
+
 fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
@@ -130,12 +169,9 @@ fn caller(parts: &http::request::Parts) -> Result<PersonId, ErrorData> {
 }
 
 impl ExManager {
-    pub fn new(book: Book) -> Self {
+    pub fn new(files: Files) -> Self {
         Self {
-            shared: Arc::new(Mutex::new(Shared {
-                book,
-                journal: Vec::new(),
-            })),
+            files,
             tool_router: Self::tool_router(),
             callers: None,
         }
@@ -147,66 +183,80 @@ impl ExManager {
         self
     }
 
-    fn lock(&self) -> MutexGuard<'_, Shared> {
-        self.shared
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// The answer with the hint for agents that can't subscribe.
-    fn answer(
-        shared: &Shared,
-        who: &PersonId,
-        result: Result<serde_json::Value, Refusal>,
-    ) -> CallToolResult {
-        let hint = views::hint(&shared.book, who).map(ContentBlock::text);
-        match result {
-            Ok(value) => {
-                let mut content = vec![ContentBlock::text(value.to_string())];
-                content.extend(hint);
-                CallToolResult::success(content)
-            }
-            Err(refusal) => {
-                let mut content = vec![ContentBlock::text(refusal.to_string())];
-                content.extend(hint);
-                CallToolResult::error(content)
-            }
-        }
-    }
-
-    fn read(
+    async fn with_book(
         &self,
         parts: &http::request::Parts,
-        look: impl FnOnce(&Book, &PersonId) -> Result<serde_json::Value, Refusal>,
+        run: impl FnOnce(&mut Opened<'_>, &PersonId) -> Result<serde_json::Value, Refusal>
+        + Send
+        + 'static,
     ) -> Result<CallToolResult, ErrorData> {
         let who = caller(parts)?;
-        let shared = self.lock();
-        let result = look(&shared.book, &who);
-        Ok(Self::answer(&shared, &who, result))
+        let files = self.files.clone();
+        tokio::task::spawn_blocking(move || match files.load(&who) {
+            Ok(mut opened) => {
+                let result = run(&mut opened, &who);
+                answer(result, views::hint(&opened.book, &who), opened.warnings)
+            }
+            Err(error) => answer(Err(error), None, vec![]),
+        })
+        .await
+        .map_err(|_| ErrorData::internal_error("file operation interrupted; reload", None))
     }
 
-    /// Decide, apply, remember the way back, and show the changed matters.
-    fn write(
+    async fn read(
         &self,
         parts: &http::request::Parts,
-        decide: impl FnOnce(&Shared, &PersonId) -> Result<Edit, Refusal>,
+        look: impl FnOnce(&Book, &PersonId) -> Result<serde_json::Value, Refusal> + Send + 'static,
     ) -> Result<CallToolResult, ErrorData> {
-        let who = caller(parts)?;
-        let mut shared = self.lock();
-        let result = decide(&shared, &who).map(|edit| {
-            book::apply(&mut shared.book, &edit);
-            let changed: Vec<_> = edit
-                .matters
-                .iter()
-                .map(|(_, after)| views::view(&shared.book, &who, after))
-                .collect();
-            let warnings = edit.warnings.clone();
-            if edit != Edit::default() {
-                shared.journal.push((who.clone(), edit));
-            }
-            serde_json::json!({ "changed": changed, "warnings": warnings })
-        });
-        Ok(Self::answer(&shared, &who, result))
+        self.with_book(parts, move |opened, who| look(&opened.book, who))
+            .await
+    }
+
+    async fn write(
+        &self,
+        parts: &http::request::Parts,
+        decide: impl FnOnce(&Book, &PersonId) -> Result<Edit, Refusal> + Send + 'static,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.with_book(parts, move |opened, who| {
+            let edit = decide(&opened.book, who)?;
+            write_answer(opened, who, edit)
+        })
+        .await
+    }
+}
+
+fn write_answer(
+    opened: &mut Opened<'_>,
+    who: &PersonId,
+    edit: Edit,
+) -> Result<serde_json::Value, Refusal> {
+    opened.write(&edit)?;
+    let changed: Vec<_> = edit
+        .matters
+        .iter()
+        .map(|(_, after)| views::view(&opened.book, who, after))
+        .collect();
+    let mut warnings = edit.warnings;
+    warnings.extend(changed.iter().filter_map(|matter| matter.warning.clone()));
+    Ok(serde_json::json!({ "changed": changed, "warnings": warnings }))
+}
+
+fn answer(
+    result: Result<serde_json::Value, Refusal>,
+    hint: Option<String>,
+    warnings: Vec<String>,
+) -> CallToolResult {
+    let (text, error) = match result {
+        Ok(value) => (value.to_string(), false),
+        Err(refusal) => (refusal.to_string(), true),
+    };
+    let mut content = vec![ContentBlock::text(text)];
+    content.extend(hint.map(ContentBlock::text));
+    content.extend(warnings.into_iter().map(ContentBlock::text));
+    if error {
+        CallToolResult::error(content)
+    } else {
+        CallToolResult::success(content)
     }
 }
 
@@ -228,10 +278,11 @@ impl ExManager {
             within: args.within,
             all_states: args.all_states,
         };
-        self.read(&parts, |book, who| {
+        self.read(&parts, move |book, who| {
             let matters = views::list(book, who, &filter)?;
             Ok(serde_json::json!({ "count": matters.len(), "matters": matters }))
         })
+        .await
     }
 
     #[tool(description = "Read one matter with its path, sub-matter count, roles and source.")]
@@ -240,10 +291,13 @@ impl ExManager {
         Parameters(args): Parameters<IdArgs>,
         Extension(parts): Extension<http::request::Parts>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.read(&parts, |book, who| {
-            let matter = book::find_visible(book, who, &args.id)?;
-            Ok(json(views::view(book, who, matter)))
+        self.with_book(&parts, move |opened, who| {
+            let matter = book::find_visible(&opened.book, who, &args.id)?;
+            let mut value = json(views::view(&opened.book, who, matter));
+            value["revision"] = json(opened.revision(&args.id)?);
+            Ok(value)
         })
+        .await
     }
 
     #[tool(description = "Add a matter. It is private to the person until they share it.")]
@@ -260,9 +314,8 @@ impl ExManager {
             needed_by: args.needed_by.as_deref().map(views::parse_party),
             source: args.source,
         };
-        self.write(&parts, |shared, who| {
-            book::add(&shared.book, who, new_id(), new)
-        })
+        self.write(&parts, move |book, who| book::add(book, who, new_id(), new))
+            .await
     }
 
     #[tool(
@@ -292,9 +345,18 @@ impl ExManager {
             })
         };
         let id = args.id.clone();
-        self.write(&parts, |shared, who| {
-            book::change(&shared.book, who, &id, change(args)?)
+        self.with_book(&parts, move |opened, who| {
+            if let Some(expected) = &args.if_revision
+                && &opened.revision(&id)? != expected
+            {
+                return Err(Refusal::Invalid(
+                    "Conflict: changed on disk; reload before writing".into(),
+                ));
+            }
+            let edit = book::change(&opened.book, who, &id, change(args)?)?;
+            write_answer(opened, who, edit)
         })
+        .await
     }
 
     #[tool(description = "Split a matter into steps that lie within it.")]
@@ -308,9 +370,10 @@ impl ExManager {
             .into_iter()
             .map(|title| (new_id(), title))
             .collect();
-        self.write(&parts, |shared, who| {
-            book::split(&shared.book, who, &args.id, steps)
+        self.write(&parts, move |book, who| {
+            book::split(book, who, &args.id, steps)
         })
+        .await
     }
 
     #[tool(
@@ -320,27 +383,32 @@ impl ExManager {
         &self,
         Extension(parts): Extension<http::request::Parts>,
     ) -> Result<CallToolResult, ErrorData> {
-        let who = caller(&parts)?;
-        let mut shared = self.lock();
-        let last = shared
-            .journal
-            .iter()
-            .rposition(|(author, _)| *author == who);
-        let result = match last {
-            None => Err(Refusal::Invalid("nothing to undo".into())),
-            Some(index) => book::undo(&shared.book, &shared.journal[index].1).map(|back| {
-                book::apply(&mut shared.book, &back);
-                shared.journal.remove(index);
-                let changed: Vec<_> = back
-                    .matters
-                    .iter()
-                    .filter(|(_, after)| exmanager_core::matters::may_see(after, &who))
-                    .map(|(_, after)| views::view(&shared.book, &who, after))
-                    .collect();
-                serde_json::json!({ "undone": changed })
-            }),
-        };
-        Ok(Self::answer(&shared, &who, result))
+        self.with_book(&parts, |opened, who| {
+            let ids = opened.undo()?;
+            let changed: Vec<_> = ids
+                .iter()
+                .filter_map(|id| book::find_visible(&opened.book, who, id).ok())
+                .map(|matter| views::view(&opened.book, who, matter))
+                .collect();
+            Ok(serde_json::json!({ "undone": changed }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Coordinate a reason to write among this person's agents. Claim for a visible matter; record what was already said or answered. This tool never sends, shares, or grants consent to send."
+    )]
+    async fn occasion(
+        &self,
+        Parameters(args): Parameters<OccasionArgs>,
+        Extension(parts): Extension<http::request::Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.with_book(&parts, move |opened, _| {
+            let action = args.action()?;
+            opened.occasion(&args.id, args.reason, action, now)
+        })
+        .await
     }
 
     #[tool(
@@ -374,7 +442,8 @@ impl ExManager {
         &self,
         Extension(parts): Extension<http::request::Parts>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.read(&parts, |book, who| Ok(json(views::people(book, who))))
+        self.read(&parts, move |book, who| Ok(json(views::people(book, who))))
+            .await
     }
 
     #[tool(description = "Find matters by words in their title or source.")]
@@ -383,10 +452,11 @@ impl ExManager {
         Parameters(args): Parameters<SearchArgs>,
         Extension(parts): Extension<http::request::Parts>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.read(&parts, |book, who| {
+        self.read(&parts, move |book, who| {
             let matters = views::search(book, who, &args.text);
             Ok(serde_json::json!({ "count": matters.len(), "matters": matters }))
         })
+        .await
     }
 
     #[tool(
@@ -398,15 +468,24 @@ impl ExManager {
         Extension(parts): Extension<http::request::Parts>,
     ) -> Result<CallToolResult, ErrorData> {
         match (args.answer, args.yes) {
-            (Some(id), Some(yes)) => self.write(&parts, |shared, who| {
-                book::answer_find(&shared.book, who, &id, yes, new_id())
-            }),
-            (None, None) => self.read(&parts, |book, who| Ok(json(views::finds(book, who)))),
-            _ => self.read(&parts, |_, _| {
-                Err(Refusal::Invalid(
-                    "give both answer and yes, or neither".into(),
-                ))
-            }),
+            (Some(id), Some(yes)) => {
+                self.write(&parts, move |book, who| {
+                    book::answer_find(book, who, &id, yes, new_id())
+                })
+                .await
+            }
+            (None, None) => {
+                self.read(&parts, move |book, who| Ok(json(views::finds(book, who))))
+                    .await
+            }
+            _ => {
+                self.read(&parts, move |_, _| {
+                    Err(Refusal::Invalid(
+                        "give both answer and yes, or neither".into(),
+                    ))
+                })
+                .await
+            }
         }
     }
 }
@@ -494,7 +573,7 @@ async fn gate(
 /// 2026-07-28 and the older ones with `initialize` are answered there.
 pub async fn serve(
     listener: TcpListener,
-    book: Book,
+    files: Files,
     oauth: OAuth,
     stop: CancellationToken,
 ) -> std::io::Result<()> {
@@ -502,7 +581,7 @@ pub async fn serve(
         return Err(std::io::Error::other("MCP must listen on loopback"));
     }
     let router = mcp_router(
-        book,
+        files,
         Arc::new(oauth.clone()),
         oauth.challenge(),
         stop.child_token(),
@@ -516,12 +595,12 @@ pub async fn serve(
 /// Compose the protected MCP transport with a caller resolver. Tests use
 /// invented callers here; the binary always uses OAuth.
 pub fn mcp_router(
-    book: Book,
+    files: Files,
     callers: Arc<dyn Callers>,
     challenge: http::HeaderValue,
     stop: CancellationToken,
 ) -> axum::Router {
-    let server = ExManager::new(book).with_callers(callers.clone());
+    let server = ExManager::new(files).with_callers(callers.clone());
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
@@ -532,4 +611,32 @@ pub fn mcp_router(
     axum::Router::new()
         .route_service("/mcp", service)
         .layer(from_fn_with_state((callers, challenge), gate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_occasion_requires_a_reason_and_action_specific_fields() {
+        let mut args = OccasionArgs {
+            id: "matter".into(),
+            reason: "invented due".into(),
+            action: "claim".into(),
+            agent: Some("inner".into()),
+            to: None,
+            text: None,
+        };
+        assert!(matches!(args.action(), Ok(OccasionAction::Claim(_))));
+        args.action = "said".into();
+        assert!(args.action().is_err());
+        args.to = Some("person".into());
+        args.text = Some("invented message".into());
+        assert!(matches!(args.action(), Ok(OccasionAction::Said(..))));
+        args.action = "answered".into();
+        args.agent = None;
+        assert!(matches!(args.action(), Ok(OccasionAction::Answered(..))));
+        args.reason.clear();
+        assert!(args.action().is_err());
+    }
 }

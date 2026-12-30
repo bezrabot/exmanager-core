@@ -4,8 +4,8 @@
 //! publishes the new standing while holding the folder history lock, which
 //! serializes cooperating threads and processes alike.
 
-use crate::StoreError;
 use crate::store::{History, read_text};
+use crate::{SetAside, StoreError};
 use exmanager_core::Millis;
 use exmanager_core::occasions::{AgentId, Decision, Occasion, Standing, claim};
 use exmanager_core::people::PersonId;
@@ -16,6 +16,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, StoreError>;
+
+#[derive(Debug)]
+pub struct Reported<T> {
+    pub value: T,
+    pub set_aside: Option<SetAside>,
+}
 
 /// The durable store for occasions belonging to one authorized matter folder.
 ///
@@ -45,7 +51,12 @@ impl OccasionStore {
     /// `Decision::Speak` means this caller owns the next message and the
     /// returned standing has already been persisted. `Decision::Leave` is the
     /// standing observed under the same lock.
-    pub fn claim(&self, occasion: &Occasion, agent: &AgentId, now: Millis) -> Result<Decision> {
+    pub fn claim(
+        &self,
+        occasion: &Occasion,
+        agent: &AgentId,
+        now: Millis,
+    ) -> Result<Reported<Decision>> {
         let history = History::open(&self.root)?;
         let file = occasion_file(occasion);
         let path = self.root.join(&file);
@@ -55,14 +66,15 @@ impl OccasionStore {
             .map(|text| decode_entry(text, occasion, &path).map(|entry| entry.standing))
             .transpose()?;
 
-        match claim(stored.as_ref(), agent, now) {
-            Decision::Leave(standing) => Ok(Decision::Leave(standing)),
-            Decision::Speak(standing) => {
-                let after = encode_entry(occasion, &standing, &path)?;
-                history.write_untracked(&file, before.as_deref(), &after)?;
-                Ok(Decision::Speak(standing))
-            }
+        let decision = claim(stored.as_ref(), agent, now);
+        if let Decision::Speak(standing) = &decision {
+            let after = encode_entry(occasion, standing, &path)?;
+            history.write_untracked(&file, before.as_deref(), &after)?;
         }
+        Ok(Reported {
+            value: decision,
+            set_aside: history.set_aside,
+        })
     }
 
     /// Replace this agent's durable claim with the text sent to the person.

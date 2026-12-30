@@ -383,6 +383,7 @@ dependencies = [
  "exmanager-core",
  "getrandom 0.4.4",
  "http",
+ "matters-in-files",
  "oxide-auth",
  "reqwest",
  "rmcp",

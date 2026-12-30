@@ -1,6 +1,6 @@
 //! An invented client takes the same HTTP route as a connector.
 use exmanager_core::people::PersonId;
-use exmanager_mcp::{book::Book, callers::OAuth, server};
+use exmanager_mcp::{callers::OAuth, files::Files, server};
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -39,20 +39,31 @@ async fn mcp(http: &Client, url: &str, token: &str, method: &str, mut params: Va
 
 #[tokio::test]
 async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let dir = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
         .unwrap();
+    let person = PersonId("invented-account".into());
+    let auth_dir = dir.path().join("auth");
+    let data = dir.path().join("data");
+    let files = Files::open(&data).unwrap();
+    let vault = data.join("private").join(&person.0);
+    let mut private_dir = std::fs::DirBuilder::new();
+    private_dir.recursive(true).mode(0o700);
+    private_dir.create(&auth_dir).unwrap();
+    for folder in ["matters", "finds"] {
+        private_dir.create(vault.join(folder)).unwrap();
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
-    let oauth = OAuth::open(dir.path(), &issuer, &[]).unwrap();
+    let oauth = OAuth::open(&auth_dir, &issuer, &[]).unwrap();
     let admin = |args: &[&str]| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_exmanager-mcp"))
             .args(args)
             .args([
                 "--auth-dir",
-                dir.path().to_str().unwrap(),
+                auth_dir.to_str().unwrap(),
                 "--issuer",
                 &issuer,
             ])
@@ -66,12 +77,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
     let stop = CancellationToken::new();
-    let server = tokio::spawn(server::serve(
-        listener,
-        Book::default(),
-        oauth.clone(),
-        stop.clone(),
-    ));
+    let server = tokio::spawn(server::serve(listener, files, oauth.clone(), stop.clone()));
     let http = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -120,7 +126,6 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
     );
     let client = json_body(register(CALLBACK).await.unwrap(), StatusCode::CREATED).await;
     let client = client["client_id"].as_str().unwrap();
-    let person = PersonId("invented-account".into());
     let invitation = admin(&["invite", &person.0]);
     let old = admin(&["invite", &person.0, "--ttl", "0"]);
     let invite = Url::parse(&invitation).unwrap();
@@ -266,6 +271,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         StatusCode::OK,
     )
     .await;
+    assert_ne!(added["result"]["isError"].as_bool(), Some(true), "{added}");
     let matter: Value =
         serde_json::from_str(added["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(matter["changed"][0]["watcher"], "invented-account");
@@ -335,7 +341,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         tokens["access_token"].as_str().unwrap(),
         tokens["refresh_token"].as_str().unwrap(),
     ] {
-        for entry in dir.path().read_dir().unwrap() {
+        for entry in auth_dir.read_dir().unwrap() {
             let bytes = std::fs::read(entry.unwrap().path()).unwrap();
             assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
         }

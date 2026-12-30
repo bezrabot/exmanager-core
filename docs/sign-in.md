@@ -5,13 +5,14 @@ a password, or use an outside sign-in service. The administrator who can
 run the binary and write to its authorization directory authorizes a
 **person ID**, not a name or email address. Use the same ID as in that
 person's matters; the invitation changes neither the directory of people
-nor the visibility of a matter. The MCP book is still in memory.
+nor the visibility of a matter. Matter records and undo live in the [data folder](mcp-data.md).
 
 ## Run locally
 
 ```sh
 install -d -m 700 "$HOME/.local/state/exmanager/auth"
 cargo run -p exmanager-mcp -- serve \
+  --data "$HOME/.local/state/exmanager/data" \
   --auth-dir "$HOME/.local/state/exmanager/auth" --issuer http://127.0.0.1:8730
 ```
 

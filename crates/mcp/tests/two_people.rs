@@ -6,6 +6,8 @@ use exmanager_core::matters::{Matter, MatterId, Party, State, Wait};
 use exmanager_core::people::{Directory, Group, GroupId, Membership, Person, PersonId, Role};
 use exmanager_mcp::book::{Book, Find};
 use exmanager_mcp::callers::Callers;
+use exmanager_mcp::files::Files;
+use matters_in_files::{Document, Record, record_to_text};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -277,7 +279,9 @@ async fn work(url: &str, who: &str, protocol: Protocol, first: bool) -> Vec<Stri
     };
     let mut c = Client::connect(url, token, protocol).await;
     let (_, tools) = c.post("tools/list", None, json!({})).await;
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 10);
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 11);
+    assert!(tools.iter().any(|tool| tool["name"] == "occasion"));
 
     let (list, _, hint) = c.tool("list_matters", json!({})).await;
     let expected = match who {
@@ -415,28 +419,74 @@ impl Callers for InventedCallers {
     }
 }
 
-async fn start() -> (String, CancellationToken) {
+fn seed(root: &std::path::Path) -> Files {
+    let files = Files::open(root).unwrap();
+    let fixture = book();
+    fn write<T: Record>(folder: &std::path::Path, record: T) {
+        let path = folder.join(format!("{}.md", record.id()));
+        std::fs::write(path, record_to_text(&Document::new(record)).unwrap()).unwrap();
+    }
+    for person in ["anna", "boris"] {
+        for leaf in ["matters", "finds"] {
+            std::fs::create_dir_all(root.join("private").join(person).join(leaf)).unwrap();
+        }
+    }
+    for matter in fixture.matters {
+        let folder = if matter.viewers.is_empty() {
+            root.join("private").join(&matter.watcher.0).join("matters")
+        } else {
+            root.join("shared")
+        };
+        write(&folder, matter);
+    }
+    for find in fixture.finds {
+        write(
+            &root.join("private").join(&find.person.0).join("finds"),
+            find,
+        );
+    }
+    for person in fixture.directory.people {
+        write(&root.join("directory/people"), person);
+    }
+    for group in fixture.directory.groups {
+        write(&root.join("directory/groups"), group);
+    }
+    std::fs::write(
+        root.join("directory/memberships.json"),
+        serde_json::to_vec(&fixture.directory.memberships).unwrap(),
+    )
+    .unwrap();
+    files
+}
+
+async fn start() -> (String, CancellationToken, tempfile::TempDir) {
+    let temp = tempfile::tempdir().unwrap();
+    let (url, stop, _) = start_files(seed(temp.path())).await;
+    (url, stop, temp)
+}
+
+async fn start_files(files: Files) -> (String, CancellationToken, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let stop = CancellationToken::new();
     let router = exmanager_mcp::server::mcp_router(
-        book(),
+        files,
         Arc::new(InventedCallers),
         http::HeaderValue::from_static("Bearer"),
         stop.clone(),
     );
     let shutdown = stop.clone();
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         axum::serve(listener, router)
             .with_graceful_shutdown(shutdown.cancelled_owned())
             .await
             .unwrap();
     });
-    (url, stop)
+    (url, stop, handle)
 }
 
 async fn two_people_keep_their_secrets(protocol: Protocol) {
-    let (url, stop) = start().await;
+    let (url, stop, _temp) = start().await;
     let rounds = [
         ("anna", "boris", true),
         ("boris", "anna", true),
@@ -476,7 +526,7 @@ async fn two_people_over_the_2026_protocol() {
 
 #[tokio::test]
 async fn an_unknown_token_gets_nothing() {
-    let (url, stop) = start().await;
+    let (url, stop, _temp) = start().await;
     for protocol in [Protocol::Old, Protocol::New] {
         for token in ["unknown-token-invented-9", ""] {
             let mut c = Client {
@@ -499,4 +549,187 @@ async fn an_unknown_token_gets_nothing() {
         }
     }
     stop.cancel();
+}
+
+#[tokio::test]
+async fn restarted_http_server_uses_files_and_keeps_private_bytes_in_the_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let files = seed(root);
+    let (url, stop, handle) = start_files(files).await;
+    let mut anna = Client::connect(&url, ANNA_TOKEN, Protocol::New).await;
+    let mut boris = Client::connect(&url, BORIS_TOKEN, Protocol::New).await;
+    let (created, err, _) = anna
+        .tool(
+            "add_matter",
+            json!({
+                "title":"Invented private marker 001", "doer":"person:boris"
+            }),
+        )
+        .await;
+    assert!(!err, "{created}");
+    assert_eq!(
+        created["warnings"][0],
+        "boris does not see this matter; share it?"
+    );
+    let key = created["changed"][0]["id"].as_str().unwrap();
+    let (changed, err, _) = anna
+        .tool(
+            "change_matter",
+            json!({
+                "id":key, "title":"Invented shared result", "share_with":["boris"]
+            }),
+        )
+        .await;
+    assert!(!err, "{changed}");
+    let (_, err, _) = boris.tool("read_matter", json!({"id":key})).await;
+    assert!(!err);
+    let (changed, err, _) = boris
+        .tool(
+            "change_matter",
+            json!({
+                "id":key, "title":"Invented shared edit by Boris"
+            }),
+        )
+        .await;
+    assert!(!err, "{changed}");
+    let (changed, err, _) = anna
+        .tool(
+            "change_matter",
+            json!({
+                "id":key, "title":"Invented private marker 002", "unshare":["boris"]
+            }),
+        )
+        .await;
+    assert!(!err, "{changed}");
+    let reason = json!({"id":key, "reason":"invented due date", "agent":"one", "action":"claim"});
+    let (claimed, err, _) = anna.tool("occasion", reason.clone()).await;
+    assert!(!err, "{claimed}");
+    assert_eq!(claimed["speak"], true);
+    let (_, err, _) = boris.tool("occasion", reason.clone()).await;
+    assert!(err);
+    let (said, err, _) = anna
+        .tool(
+            "occasion",
+            json!({
+                "id":key, "reason":"invented due date", "agent":"one", "action":"said",
+                "to":"anna", "text":"Invented message"
+            }),
+        )
+        .await;
+    assert!(!err, "{said}");
+    let (answered, err, _) = anna
+        .tool(
+            "occasion",
+            json!({
+                "id":key, "reason":"invented due date", "action":"answered",
+                "to":"anna", "text":"Invented reply"
+            }),
+        )
+        .await;
+    assert!(!err, "{answered}");
+    stop.cancel();
+    handle.await.unwrap();
+
+    let (url, stop, handle) = start_files(Files::open(root).unwrap()).await;
+    let mut anna = Client::connect(&url, ANNA_TOKEN, Protocol::New).await;
+    let mut boris = Client::connect(&url, BORIS_TOKEN, Protocol::New).await;
+    let (loaded, err, _) = anna.tool("read_matter", json!({"id":key})).await;
+    assert!(!err, "{loaded}");
+    assert_eq!(loaded["title"], "Invented private marker 002");
+    let revision = loaded["revision"].as_str().unwrap().to_owned();
+    let legacy_history = root.join("private/anna/matters/.history");
+    let prepared = json!({"file":"anna-secret-top.md","before":"previous","after":"interrupted"});
+    std::fs::write(legacy_history.join("pending.json"), prepared.to_string()).unwrap();
+    let mut retry = reason;
+    retry["agent"] = json!("two");
+    let (seen, err, _) = anna.tool("occasion", retry).await;
+    assert!(!err, "{seen}");
+    assert_eq!(seen["speak"], false);
+    assert!(
+        anna.seen
+            .last()
+            .unwrap()
+            .contains("prepared change stays readable")
+    );
+    assert_eq!(seen["standing"]["Said"]["answer"], "Invented reply");
+
+    let marker = |p: &std::path::Path| assert_no_bytes(p, b"Invented private marker");
+    marker(&root.join("shared"));
+    marker(&root.join("private/boris"));
+    assert_no_bytes(
+        &root.join("private/boris"),
+        b"Invented shared edit by Boris",
+    );
+    let (_, err, _) = boris.tool("undo_last", json!({})).await;
+    assert!(err); // His latest edit is on a matter he no longer sees.
+
+    let path = root.join("private/anna/matters").join(format!("{key}.md"));
+    let original = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, original.replace("marker 002", "marker handwritten")).unwrap();
+    let (loaded, err, _) = anna.tool("read_matter", json!({"id":key})).await;
+    assert!(!err, "{loaded}");
+    assert_eq!(loaded["title"], "Invented private marker handwritten");
+    let (stale, err, _) = anna
+        .tool(
+            "change_matter",
+            json!({
+                "id":key, "title":"Would overwrite the hand edit", "if_revision":revision
+            }),
+        )
+        .await;
+    assert!(err && stale.to_string().contains("Conflict"), "{stale}");
+    let (conflict, err, _) = anna.tool("undo_last", json!({})).await;
+    assert!(
+        err && conflict.to_string().contains("changed on disk"),
+        "{conflict}"
+    );
+    std::fs::write(path, original).unwrap();
+    let (undone, err, _) = anna.tool("undo_last", json!({})).await;
+    assert!(!err, "{undone}");
+    assert_eq!(
+        undone["undone"][0]["title"],
+        "Invented shared edit by Boris"
+    );
+    marker(&root.join("shared"));
+
+    std::fs::write(
+        root.join("private/anna/matters/unreadable-anna.md"),
+        "---\nbroken",
+    )
+    .unwrap();
+    anna.tool("list_matters", json!({})).await;
+    boris.tool("list_matters", json!({})).await;
+    assert!(anna.seen.last().unwrap().contains("unreadable-anna"));
+    assert!(!boris.seen.last().unwrap().contains("unreadable-anna"));
+    std::fs::rename(root.join("private/anna"), root.join("closed-vault")).unwrap();
+    let (loaded, err, _) = anna.tool("read_matter", json!({"id":key})).await;
+    assert!(!err, "{loaded}");
+    assert!(
+        anna.seen
+            .last()
+            .unwrap()
+            .contains("private folder is unavailable")
+    );
+    let (_, err, _) = boris
+        .tool("read_matter", json!({"id":"boris-secret-top"}))
+        .await;
+    assert!(!err);
+    stop.cancel();
+    handle.await.unwrap();
+}
+
+fn assert_no_bytes(path: &std::path::Path, secret: &[u8]) {
+    for entry in std::fs::read_dir(path).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            assert_no_bytes(&path, secret);
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(
+                !bytes.windows(secret.len()).any(|part| part == secret),
+                "{path:?}"
+            );
+        }
+    }
 }

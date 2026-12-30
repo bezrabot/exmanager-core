@@ -33,7 +33,7 @@ fn two_threads_have_exactly_one_speaker_for_the_same_occasion() {
             thread::spawn(move || {
                 barrier.wait();
                 matches!(
-                    store.claim(&occasion, &agent, round as i64).unwrap(),
+                    store.claim(&occasion, &agent, round as i64).unwrap().value,
                     Decision::Speak(_)
                 )
             })
@@ -122,14 +122,14 @@ fn a_process_crash_after_claim_frees_the_occasion_at_the_ttl() {
     assert!(matches!(
         store
             .claim(&occasion, &rescuer, 1_000 + CLAIM_TTL_MS - 1)
-            .unwrap(),
+            .unwrap().value,
         Decision::Leave(Standing::Claimed { by, at })
             if by == agent("crasher") && at == 1_000
     ));
     assert!(matches!(
         store
             .claim(&occasion, &rescuer, 1_000 + CLAIM_TTL_MS)
-            .unwrap(),
+            .unwrap().value,
         Decision::Speak(Standing::Claimed { by, at })
             if by == agent("rescuer") && at == 1_000 + CLAIM_TTL_MS
     ));
@@ -160,7 +160,7 @@ fn said_persists_text_and_late_answer_and_never_shares_undo() {
     records.create(&Document::new(record)).unwrap();
 
     assert!(matches!(
-        store.claim(&occasion, &dot, 7).unwrap(),
+        store.claim(&occasion, &dot, 7).unwrap().value,
         Decision::Speak(_)
     ));
     store
@@ -240,7 +240,7 @@ fn process_claim_worker() {
     let agent = agent(&env::var("OCCASION_AGENT").unwrap());
     let store = OccasionStore::new(folder);
     if env::var_os("OCCASION_CRASH_WORKER").is_some() {
-        let decision = store.claim(&crash_occasion(), &agent, 1_000).unwrap();
+        let decision = store.claim(&crash_occasion(), &agent, 1_000).unwrap().value;
         if matches!(decision, Decision::Speak(_)) {
             println!("OCCASION_SPEAK");
         }
@@ -248,7 +248,7 @@ fn process_claim_worker() {
     }
 
     let round = env::var("OCCASION_ROUND").unwrap().parse::<i64>().unwrap();
-    let decision = store.claim(&occasion(0), &agent, round).unwrap();
+    let decision = store.claim(&occasion(0), &agent, round).unwrap().value;
     if matches!(decision, Decision::Speak(_)) {
         println!("OCCASION_SPEAK");
     }
@@ -263,7 +263,7 @@ fn long_reason_claim_uses_a_bounded_filename_and_remains_readable_in_the_file() 
         reason: "повод".repeat(100),
     };
     assert!(matches!(
-        store.claim(&long, &agent("dot"), 7).unwrap(),
+        store.claim(&long, &agent("dot"), 7).unwrap().value,
         Decision::Speak(_)
     ));
     let entries: Vec<_> = std::fs::read_dir(folder.path())
@@ -283,4 +283,21 @@ fn long_reason_claim_uses_a_bounded_filename_and_remains_readable_in_the_file() 
     let contents = std::fs::read_to_string(occasion_file.path()).unwrap();
     assert!(contents.contains(&long.matter.0));
     assert!(contents.contains(&long.reason));
+}
+
+#[test]
+fn claiming_reports_a_change_set_aside_during_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".history")).unwrap();
+    std::fs::write(dir.path().join("case.md"), "hand edit").unwrap();
+    std::fs::write(
+        dir.path().join(".history/pending.json"),
+        r#"{"file":"case.md","before":"old","after":"prepared"}"#,
+    )
+    .unwrap();
+    let result = OccasionStore::new(dir.path())
+        .claim(&occasion(0), &agent("dot"), 7)
+        .unwrap();
+    assert!(matches!(result.value, Decision::Speak(_)));
+    assert_eq!(result.set_aside.unwrap().file, dir.path().join("case.md"));
 }
