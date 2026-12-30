@@ -58,14 +58,16 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 - Events use the extension `io.modelcontextprotocol/events`: new matter, due today, somebody answered, call transcribed. An event carries an id and a reason, no text. ChatGPT accepts webhook delivery only; FastAgent polls or streams.
 - Works alone. UserIO adds messengers, mail and calls; BezHands adds the person's own machine; agent-herder takes work for agents, and the matter keeps a link to it.
 - Outward it goes only through the connections of the person it works for.
+- Telegram voice goes unchanged (OGG/Opus) only to the privately configured OpenAI-compatible transcription server; on failure, tell the sender and keep the recording for another try instead of creating an empty matter.
 - Inner loop: FastAgent as a separate process, on a cheap model by default.
 
 ## Memory and privacy
 
-- One file per matter: goal, decisions, who waits for whom, next step, links to messages. The agent starts fresh, reads it, works, writes the result back.
+- Markdown storage is *built*. Each matter, person and group has one `<id>.md` file in its own entity type's folder. A move changes `within`, not the file name. YAML front matter between `---` lines holds the record's fields; the Markdown below is for goal, decisions, next step and other notes. The store preserves unknown YAML values and the exact Markdown body on rewrite; it may normalize front-matter formatting.
+- The `matters-in-files` crate reads a caller-supplied local folder and reports broken files without dropping valid ones. It checks for changes since reading, writes records atomically and keeps prior contents in `.history` in the same folder. Undo restores the latest program change without overwriting a hand edit; undo itself can be undone. Keep `.history` under the same access controls as the records. The caller supplies an already-authorized folder; encryption and access control are separate steps.
 - Exact search (GrepMesh) is required. Search by meaning runs beside it with about two seconds to answer; without it the agent goes on and says so.
 - Every find has a source and a date; a guess differs from a confirmed fact.
-- Each person has an encrypted folder and key on the server, opened only for that person's processes, with their own search inside. Index and vectors lie in the same folder. A shared group has its own folder. *To be tried first.*
+- Each person has an encrypted folder and key on the server, opened only for that person's processes, with their own search inside. Index and vectors lie in the same folder. A shared group has its own folder. Tried with two invented people: [private-folder-trial.md](private-folder-trial.md).
 - The server's owner with full rights can still reach an open folder on purpose; this protects from accidents, other agents and lost disks.
 - Memory is measured by 30 real questions with known answers; the questions stay outside the repository.
 

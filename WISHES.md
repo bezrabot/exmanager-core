@@ -16,6 +16,7 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 12. Spending is visible per person and per matter, with limits. People may bring their own models.
 13. Private data is encrypted and still searchable for its owner.
 14. Later: a contribution ledger as one more connection, with the employee's consent.
+15. 30 December 2026: Accept Telegram voice messages from the start, transcribe them only on the configured OpenAI-compatible server, and keep the original for another try if recognition fails.
 
 ## Proposals of agents
 

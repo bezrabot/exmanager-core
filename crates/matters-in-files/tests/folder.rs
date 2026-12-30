@@ -1,0 +1,74 @@
+use exmanager_core::matters::{Matter, MatterId, Party, State};
+use exmanager_core::people::{GroupId, PersonId};
+use matters_in_files::{Document, Store, StoreError};
+use std::fs;
+
+#[test]
+fn hand_edits_conflict_then_survive_a_move_and_a_persistent_undo() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::<Matter>::new(folder.path());
+    let matter = Matter {
+        id: MatterId("case-7".into()),
+        title: "First result".into(),
+        within: Some(MatterId("old-parent".into())),
+        doer: Party::Group(GroupId("team".into())),
+        needed_by: Party::Person(PersonId("recipient".into())),
+        watcher: PersonId("watcher".into()),
+        viewers: Default::default(),
+        due: None,
+        source: None,
+        state: State::Open,
+        waits_for: vec![],
+    };
+    store.create(&Document::new(matter.clone())).unwrap();
+    let path = folder.path().join("case-7.md");
+    let original = fs::read_to_string(&path).unwrap();
+    let stale_load = store.load().unwrap();
+    assert_eq!(stale_load.records[0].document().record, matter);
+    assert!(matches!(
+        store.create(&Document::new(matter.clone())),
+        Err(StoreError::Conflict(_))
+    ));
+
+    let bad_path = folder.path().join("broken.md");
+    fs::write(&bad_path, "---\nid: broken\n").unwrap();
+    let body = "\n## Goal\n\nHand-written decisions and next step.  \n";
+    let handwritten = original.replacen(
+        "\n---\n",
+        &format!("\ncustom: [keep, this]\n---\n{body}"),
+        1,
+    );
+    fs::write(&path, &handwritten).unwrap();
+    assert!(matches!(store.undo_last(), Err(StoreError::Conflict(_))));
+
+    let mut moved = matter;
+    moved.within = Some(MatterId("new-parent".into()));
+    assert!(matches!(
+        store.update(&stale_load.records[0], moved.clone()),
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), handwritten);
+
+    let current = store.load().unwrap();
+    assert_eq!(current.records.len(), 1);
+    assert_eq!(current.issues.len(), 1);
+    assert_eq!(current.issues[0].path, bad_path);
+    assert!(current.issues[0].error.to_string().contains("line 3"));
+    store.update(&current.records[0], moved.clone()).unwrap();
+    let rewritten = store.load().unwrap();
+    assert_eq!(rewritten.records[0].document().record, moved);
+    assert_eq!(rewritten.records[0].document().body, body);
+    assert!(fs::read_to_string(&path).unwrap().contains("custom:"));
+    assert!(!folder.path().join("new-parent").exists());
+
+    let reopened = Store::<Matter>::new(folder.path());
+    assert!(reopened.undo_last().unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), handwritten);
+
+    // Creating a record is also reversible.
+    let mut extra = moved;
+    extra.id = MatterId("case-8".into());
+    reopened.create(&Document::new(extra)).unwrap();
+    assert!(reopened.undo_last().unwrap());
+    assert!(!folder.path().join("case-8.md").exists());
+}
