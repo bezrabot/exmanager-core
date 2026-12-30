@@ -1,0 +1,25 @@
+[package]
+name = "exmanager-mcp"
+version = "0.0.1"
+description = "The one MCP server of ExManager: few tools, every answer passes may_see."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+exmanager-core = { path = "../core" }
+http = "1"
+rmcp = { version = "3.17.1", features = ["server", "macros", "transport-streamable-http-server"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+
+[lints]
+workspace = true
