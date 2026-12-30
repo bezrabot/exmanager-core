@@ -61,15 +61,15 @@ to the configured transcription service. A later Telegram connection
 can hand off the downloaded bytes and a stable, credential-free message
 link using this same command. Do not let remote users invoke it on the
 server. Stage any temporary download in the person's vault, not in
-\`shared/\`.
+`shared/`.
 
-\`\`\`sh
+```sh
 exmanager-mcp voice-intake INVENTED-ID --data /path/to/data \
   --source 'https://voice.invalid/messages/123' \
   --recording /path/to/authorized-download.ogg \
   --transcription-base https://transcription.invalid/v1 --model MODEL \
   --key-file /path/to/private-key-file --timeout-seconds 30 --max-bytes 8388608
-\`\`\`
+```
 
 All transcription settings are explicit; the command reads the key from
 the specified file, never from a key value on the command line. Use a
@@ -78,22 +78,22 @@ An empty upload or one above the size limit is rejected before storing
 it. A source must be an HTTP(S) link without credentials; supply the
 same exact link on every delivery.
 
-The original is never transcoded or placed in \`shared/\`. Inside the
-person's open vault, \`recordings/voice-…/\` holds \`recording.ogg\` and
-\`source\`. Both files are published together before transcription.
+The original is never transcoded or placed in `shared/`. Inside the
+person's open vault, `recordings/voice-…/` holds `recording.ogg` and
+`source`. Both files are published together before transcription.
 If the command was interrupted before publishing, run it again with
-\`--recording\`; it replaces any unfinished staging directory for that
-source. After publication you can retry without \`--recording\` even
+`--recording`; it replaces any unfinished staging directory for that
+source. After publication you can retry without `--recording` even
 after a restart; a redelivery never replaces the stored audio. A failed
 or blank transcription exits with an error and keeps the original; no
 find or matter is created. Successful transcription creates one private
-find; only the person's yes through \`finds\` makes a matter. A repeated
+find; only the person's yes through `finds` makes a matter. A repeated
 delivery of a source that already has a find is a no-op, even if the
 person has answered it. Concurrent deliveries may both call the
 transcription service, but they cannot publish two finds for one source
 in a vault.
 
-To take back the find, use the owner's usual \`undo_last\` (after newer
+To take back the find, use the owner's usual `undo_last` (after newer
 changes have been undone). This retains the original for retry. To also
 take the recording out of intake, pause deliveries and move its entire
 entry directory to an archive inside the same vault. Move it back to

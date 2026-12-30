@@ -43,6 +43,15 @@ fn one_recording(vault: &Path) {
     assert_eq!(fs::read_to_string(entry.join("source")).unwrap(), SOURCE);
 }
 
+fn record_count(folder: &Path) -> usize {
+    // The file book puts a .history directory alongside the records.
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .count()
+}
+
 async fn run_voice(root: &Path, base: &str, upload: bool) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_exmanager-mcp"));
     command
@@ -76,6 +85,7 @@ async fn tool(base: &str, token: &str, name: &str, arguments: Value) -> (Value, 
         .post(format!("{base}/mcp"))
         .bearer_auth(token)
         .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
         .header("Mcp-Method", "tools/call")
         .header("Mcp-Name", name)
         .json(&json!({
@@ -176,8 +186,8 @@ async fn voice_intake_retries_across_restarts_without_duplicates_or_leaks() {
             "{output:?}"
         );
         one_recording(&owner);
-        assert_eq!(fs::read_dir(owner.join("finds")).unwrap().count(), 0);
-        assert_eq!(fs::read_dir(owner.join("matters")).unwrap().count(), 0);
+        assert_eq!(record_count(&owner.join("finds")), 0);
+        assert_eq!(record_count(&owner.join("matters")), 0);
         assert_eq!(calls.load(Ordering::SeqCst), attempt + 1);
         // A redelivery must not overwrite the original with different bytes.
         fs::write(&upload, b"different invented bytes").unwrap();
@@ -191,8 +201,8 @@ async fn voice_intake_retries_across_restarts_without_duplicates_or_leaks() {
     assert!(duplicate.status.success(), "{duplicate:?}");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     one_recording(&owner);
-    assert_eq!(fs::read_dir(owner.join("finds")).unwrap().count(), 1);
-    assert_eq!(fs::read_dir(owner.join("matters")).unwrap().count(), 0);
+    assert_eq!(record_count(&owner.join("finds")), 1);
+    assert_eq!(record_count(&owner.join("matters")), 0);
     assert_eq!(fs::read_dir(data.join("shared")).unwrap().count(), 0);
     assert!(!other.join("recordings").exists());
 
