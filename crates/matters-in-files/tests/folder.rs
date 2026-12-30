@@ -91,7 +91,6 @@ fn hand_edited_pending_change_is_reported_and_all_writes_resume() {
     let after = before.replacen("First result", "Prepared while down", 1);
     let pending = serde_json::json!({"file": "case-7.md", "before": before, "after": after});
     let history = folder.path().join(".history");
-    fs::create_dir(&history).unwrap();
     fs::write(history.join("pending.json"), pending.to_string()).unwrap();
     let handwritten = before.replacen("First result", "Handwritten while down", 1);
     fs::write(&path, &handwritten).unwrap();
