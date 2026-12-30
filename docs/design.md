@@ -1,0 +1,83 @@
+# Design
+
+Sections marked *built* exist in the code. The rest is a plan and was not tried yet.
+
+## The narrow core
+
+Remember who promised what to whom, people outside the firm included, and bring it to the end. Reading a chat, filing a task and reminding are cheap on the market. The free place is the combination: all messengers and calls in one list, an assistant for every person, and agents that do the work.
+
+Success of the first version: in two weeks it finds at least 8 of 10 promises, errs in at most 1 of 10, and the morning messages are still read in the second week. If not, we stop while the code is small.
+
+## Entities
+
+Three: **person**, **group**, **matter**. The rest follows from links.
+
+| Word | Meaning | State |
+| --- | --- | --- |
+| Person | One record per human with all addresses | built |
+| Group | Firm, department, team, or two people with shared matters; groups nest | built |
+| Employee | Has a membership in our group, from a date, as member or admin | built |
+| Counterparty | Has matters with us and no membership | built |
+| User | Any person with a sign-in; a counterparty can become one, the record stays | planned |
+| Matter | Result, due date, source, and three roles: who does it, who needs it, who watches it | built |
+| Project | A top matter with its goal and people | planned |
+| Promise | A matter one does for another | built |
+| External | Somebody outside our group does it | built |
+
+Two links between matters: *within* (one matter above, any depth) and *waits for* (many matters, a date, or somebody's answer). A circle is shown to the person with the question which link to remove; other work goes on.
+
+- Any matter can be split at any time, a subtree can move or become a project; sources and history stay.
+- Today shows only steps that can be done now, each with its path.
+- No percentages: show what is left, what holds it and for how many days nothing moved.
+- A matter with open sub-matters doesn't close by itself.
+- The promise stays on the top matter; a slipping sub-matter warns in time.
+- Whoever got a sub-matter sees it, not what lies above.
+
+Path, subtree, circles and "what can start" come from a small library shared with agent-herder. It knows ids and links only, is taken at a fixed commit, and a switch needed by one project moves that piece into the project.
+
+## Several agents, no repeats
+
+The lead is chosen per occasion (a matter and a reason to write), not per person. *The claim rule is built.*
+
+1. An agent claims the occasion, then writes. Another one sees who wrote, what, and the answer. It may add something new.
+2. A claim without a message is free again after five minutes, and the inner loop takes it.
+3. Due dates are always the inner loop's job, so reminders don't depend on somebody's subscription.
+4. One shared Telegram chat, signed messages; a reply goes to its author; quiet hours and the daily number are common.
+5. New matters are found by a shared "read up to here" mark per chat: the inner loop passes every three hours, and an outer agent may do it earlier on an event.
+6. A find keeps its message, duplicates merge, the person is asked once, a refusal counts for all agents.
+7. An agent that can't subscribe is told in an ordinary answer: "3 finds, ask the person".
+
+Limit: in its own chat an outer agent can write past these rules. Only the shared chat is enforced.
+
+## One MCP server
+
+Tools, resources and events are the whole surface; the inner loop has no other door.
+
+- One public HTTPS address, own sign-in for everyone (OAuth). It speaks 2026-07-28 and the older protocol: old clients get all tools, new ones events as well.
+- Events use the extension `io.modelcontextprotocol/events`: new matter, due today, somebody answered, call transcribed. An event carries an id and a reason, no text. ChatGPT accepts webhook delivery only; FastAgent polls or streams.
+- Works alone. UserIO adds messengers, mail and calls; BezHands adds the person's own machine; agent-herder takes work for agents, and the matter keeps a link to it.
+- Outward it goes only through the connections of the person it works for.
+- Inner loop: FastAgent as a separate process, on a cheap model by default.
+
+## Memory and privacy
+
+- One file per matter: goal, decisions, who waits for whom, next step, links to messages. The agent starts fresh, reads it, works, writes the result back.
+- Exact search (GrepMesh) is required. Search by meaning runs beside it with about two seconds to answer; without it the agent goes on and says so.
+- Every find has a source and a date; a guess differs from a confirmed fact.
+- Each person has an encrypted folder and key on the server, opened only for that person's processes, with their own search inside. Index and vectors lie in the same folder. A shared group has its own folder. *To be tried first.*
+- The server's owner with full rights can still reach an open folder on purpose; this protects from accidents, other agents and lost disks.
+- Memory is measured by 30 real questions with known answers; the questions stay outside the repository.
+
+## Money
+
+FastAgent reports tokens per run, and a run knows its person and matter. Limits are set in the model gateway, one key per person. An administrator sees sums; private matters are one line without titles.
+
+## Order of work
+
+1. The shared library of links, then "what can start" here.
+2. Storage: matters as files, both ways, with undo.
+3. The encrypted folder with search inside, tried with two invented people.
+4. The MCP server with sign-in: two people, nobody sees the other's private matters.
+5. Chats from UserIO and the finding of promises. Consent of the people in a chat comes first.
+6. Reminders and the morning message, the Telegram account with buttons (tested in a test chat).
+7. The page; its look is shown as pictures before the code.

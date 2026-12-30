@@ -1,0 +1,22 @@
+# What the owner asked for
+
+The owner's wishes from 30 December 2026, in short. Add new ones with a date. Your own proposals go to the last section.
+
+1. An assistant for all matters, personal ones too: it holds the graph of matters, people, teams and counterparties, checks what is done, reminds what is due, works itself or hands work on.
+2. Not for one person: every user has an assistant of their own, on equal terms. Two people with own and shared matters come first.
+3. A person is a person. Employees, outside counterparties, internal and external matters must be settled in the model at once. A counterparty can have a matter as well and is reminded politely.
+4. Matters nest without any limit and can be split at any moment: "99% of the work is done in a day, and the last 1% takes the other 99% of the time". Matters wait for each other.
+5. The owner of a chat list alone decides what is read. A new chat: one question, without a model.
+6. Morning message from a friend who knows what moves the person, not a repeated digest.
+7. A simple page and lists closed by a tap, two views (by project, who waits for whom), matters kept in files that sync both ways.
+8. Calls count too: transcripts of meetings become matters.
+9. Everything ExManager has is offered over MCP. It runs an inner loop of its own on a cheaper model, and any outer agent (a ChatGPT Dot, Claude) can work on top in the same way, both at once.
+10. A friend pastes one HTTP address into their ordinary Claude Desktop and has an ExManager of their own.
+11. The agent loop is replaceable.
+12. Spending is visible per person and per matter, with limits. People may bring their own models.
+13. Private data is encrypted and still searchable for its owner.
+14. Later: a contribution ledger as one more connection, with the employee's consent.
+
+## Proposals of agents
+
+- (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.
