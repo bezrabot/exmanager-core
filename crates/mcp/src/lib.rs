@@ -7,3 +7,4 @@ pub mod files;
 mod oauth;
 pub mod server;
 pub mod views;
+pub mod voice;

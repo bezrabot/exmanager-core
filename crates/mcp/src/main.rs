@@ -1,4 +1,6 @@
-//! Local OAuth administrator and the loopback HTTP server.
+//! Local commands and the loopback HTTP server.
+
+mod voice_cli;
 
 use exmanager_core::people::PersonId;
 use exmanager_mcp::{callers::OAuth, files::Files};
@@ -8,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 const USAGE: &str = "usage: exmanager-mcp serve --data FOLDER [--port N] [--cimd HTTPS-URL] | \
                      invite PERSON-ID [--ttl SECONDS] | revoke PERSON-ID; \
-                     all require --auth-dir DIR --issuer ORIGIN";
+                     all require --auth-dir DIR --issuer ORIGIN. For recordings: exmanager-mcp voice-intake";
 
 enum Command {
     Serve,
@@ -68,7 +70,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Args> {
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    let args = parse(std::env::args().skip(1)).ok_or_else(|| io::Error::other(USAGE))?;
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().is_some_and(|command| command == "voice-intake") {
+        args.next();
+        return voice_cli::run(args).await;
+    }
+    let args = parse(args).ok_or_else(|| io::Error::other(USAGE))?;
     let oauth = OAuth::open(Path::new(&args.dir), &args.issuer, &args.cimd)?;
     match args.command {
         Command::Invite(person) => {
