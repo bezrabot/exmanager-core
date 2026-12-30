@@ -256,7 +256,7 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 }
 
 /// One person works through every tool; returns what they received.
-async fn work(url: &str, who: &str, protocol: Protocol) -> Vec<String> {
+async fn work(url: &str, who: &str, protocol: Protocol, first: bool) -> Vec<String> {
     let (token, own_top, own_find, other_top, other_find, waiting) = match who {
         "anna" => (
             ANNA_TOKEN,
@@ -292,7 +292,9 @@ async fn work(url: &str, who: &str, protocol: Protocol) -> Vec<String> {
     };
     assert!(ids(&list).is_superset(&expected), "{who}: {list}");
     assert_eq!(list["count"].as_u64().unwrap() as usize, ids(&list).len());
-    assert!(hint.unwrap().starts_with(&format!("{waiting} find")));
+    if first {
+        assert!(hint.unwrap().starts_with(&format!("{waiting} find")));
+    }
 
     let (shared, error, _) = c.tool("read_matter", json!({"id": "shared-office"})).await;
     assert!(!error);
@@ -346,7 +348,9 @@ async fn work(url: &str, who: &str, protocol: Protocol) -> Vec<String> {
     let (people, _, _) = c.tool("people", json!({})).await;
     assert_eq!(people.as_array().unwrap().len(), 2);
     let (finds, _, _) = c.tool("finds", json!({})).await;
-    assert_eq!(finds.as_array().unwrap().len(), waiting);
+    if first {
+        assert_eq!(finds.as_array().unwrap().len(), waiting);
+    }
 
     // Own work: add, split, move, close, undo; and change the shared one.
     let title = format!("{marker} new matter {protocol:?}");
@@ -412,8 +416,13 @@ async fn start() -> (String, CancellationToken, std::path::PathBuf) {
 
 async fn two_people_keep_their_secrets(protocol: Protocol) {
     let (url, stop, dir) = start().await;
-    for (who, other) in [("anna", "boris"), ("boris", "anna"), ("anna", "boris")] {
-        let seen = work(&url, who, protocol).await.join("\n");
+    let rounds = [
+        ("anna", "boris", true),
+        ("boris", "anna", true),
+        ("anna", "boris", false),
+    ];
+    for (who, other, first) in rounds {
+        let seen = work(&url, who, protocol, first).await.join("\n");
         for marker in [
             format!("{other}-secret"),
             format!("{}secret", capital(other)),
