@@ -4,21 +4,22 @@
 
 use crate::Millis;
 use crate::matters::MatterId;
+use serde::{Deserialize, Serialize};
 
 /// A claim without a message frees the occasion after this time.
 pub const CLAIM_TTL_MS: Millis = 5 * 60 * 1000;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AgentId(pub String);
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Occasion {
     pub matter: MatterId,
     /// Why now, e.g. `due:2026-12-31`.
     pub reason: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Standing {
     Claimed {
         by: AgentId,
