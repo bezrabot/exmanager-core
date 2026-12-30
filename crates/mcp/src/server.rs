@@ -21,7 +21,11 @@ use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use std::sync::Arc;
 
-/// The person the gate let in, put into the request by [`gate`].
+mod transport;
+
+pub use transport::{mcp_router, serve};
+
+/// The person the HTTP gate let in and attached to the request.
 #[derive(Clone, Debug)]
 struct Caller(PersonId);
 
