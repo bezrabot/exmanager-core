@@ -4,6 +4,7 @@
 pub mod book;
 pub mod callers;
 pub mod files;
+pub mod messages;
 mod oauth;
 pub mod server;
 pub mod views;

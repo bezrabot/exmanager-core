@@ -10,6 +10,7 @@ open mount, not beneath a closed mount point:
 FOLDER/
   private/INVENTED-ID/matters/  # the watcher's private Markdown records
   private/INVENTED-ID/finds/    # that person's Markdown finds
+  private/INVENTED-ID/chats.json # that person's chat list and taken message links
   private/INVENTED-ID/recordings/ # original voice bytes and source links
   private/INVENTED-ID/.history/ # private write intents and undo history
   shared/                     # only the current files of matters with viewers
@@ -70,6 +71,61 @@ before the due date. The daily count uses timestamps recorded by `said`;
 older records without a timestamp still prevent repeats. A single
 top-level directory group is treated as home; without one, another doer
 is treated as outside. The watcher must confirm outside letters.
+
+## Chat list and message intake
+
+Each person has their own chat list in their vault, in `chats.json`: for
+every chat an id, a category, the person's yes or no to reading it, and the
+links of the messages already taken. Nobody else decides or sees it. A
+trusted local command shows the list, sets a decision and forgets a chat;
+no model is involved:
+
+```sh
+exmanager-mcp chats INVENTED-ID --data /path/to/data
+exmanager-mcp chats INVENTED-ID INVENTED-CHAT --data /path/to/data --read yes --category work
+exmanager-mcp chats INVENTED-ID INVENTED-CHAT --data /path/to/data --forget
+```
+
+A trusted local importer delivers one message at a time. It must resolve
+the person ID from its authenticated account mapping, not from the message,
+and must have permission to send that person's messages to the configured
+model server. A later UserIO connection can hand off the same fields with
+this command. Do not let remote users invoke it on the server.
+
+```sh
+exmanager-mcp message-intake INVENTED-ID --data /path/to/data \
+  --chat INVENTED-CHAT --link 'https://chat.invalid/c/5/messages/1' \
+  --author 'Invented Author' --at 1767072000000 --text 'I will send the document tomorrow.' \
+  --model-base https://model.invalid/v1 --model MODEL \
+  [--key-file /path/to/private-key-file] --timeout-seconds 30
+```
+
+All model settings are explicit: there is no default address and no default
+model, so name a cheap one. The key file is optional, because a local
+OpenAI-compatible server may need none. `--at` is milliseconds since 1970
+in UTC.
+
+The command prints one line and succeeds in every decided case:
+
+- `ask: may I read chat …?` — the chat is not decided yet. This question is
+  due once; nothing of the message was stored or sent to the model. Every
+  later message from that chat prints `undecided` until the person decides.
+- `refused` — the person said no; nothing was stored or sent.
+- `found N` — N promises became private finds, each with the message link
+  as its source. Only the person's yes through `finds` makes a matter.
+- `nothing` — the model found no promise; the message is taken.
+- `already taken` — the same message link was taken before; the model is
+  not called again.
+
+Only the chat id is kept for a chat that is not allowed. The message text
+itself is never stored: for an allowed chat the vault keeps the link in
+`chats.json` and, for each promise, the find. A failing or unreadable model
+answer exits with an error and stores nothing, so the same message can be
+delivered again. A decision changed while the model is working is honoured:
+nothing is stored after a no. A find is written before its mark; if the
+process stops in between, the find itself counts as the mark. A find taken
+back with `undo_last` leaves the message taken; `--forget` the chat to read
+it again.
 
 ## Voice intake
 
