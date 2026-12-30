@@ -397,6 +397,7 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid",
+ "voice-messages",
 ]
 
 [[package]]

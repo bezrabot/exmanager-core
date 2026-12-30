@@ -2,6 +2,7 @@
 //! The lock spans reading the snapshots, deciding, and publishing a batch.
 
 mod plan;
+pub(crate) mod recordings;
 
 use crate::book::{self, Book, Edit, Find, Refusal};
 use exmanager_core::Millis;
