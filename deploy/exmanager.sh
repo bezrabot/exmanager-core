@@ -7,14 +7,30 @@
 #   rollback           switch back to the release before the current one and restart
 #   auto               what the minute timer runs: install the newest green main; roll it
 #                      back when the public page or /mcp does not answer, and skip it after
-#   backup             copy data and a SQLite-consistent auth snapshot to var/backups
-#   invite PERSON-ID   print the person's invitation link and prepare their private folder
+#   backup             copy data, the ciphertext of the vaults and a SQLite-consistent auth
+#                      snapshot to var/backups
+#   invite PERSON-ID   print the person's invitation link and prepare their private folder.
+#                      A new person gets an encrypted vault; its key is read from stdin
+#                      and kept in RAM only: deploy/exmanager.sh invite PERSON-ID < KEY-FILE
+#   open PERSON-ID     open an encrypted vault again after a restart of the machine:
+#                      open PERSON-ID < KEY-FILE (RAM still holds the key: no file needed)
+#   close PERSON-ID    close an encrypted vault and forget its key; the person's calls
+#                      are refused until it is opened again
+#   encrypt PERSON-ID  move a person's plain vault into an encrypted one: < KEY-FILE.
+#                      The plain copy stays in var/state/exmanager/plain until you remove it.
 #   revoke PERSON-ID   end the person's access at once
 #   check [SSH-HOST]   an invented person signs in through the public name, adds a matter,
-#                      the service restarts, the matter is still there, the person is revoked.
-#                      With SSH-HOST the client runs on that machine instead of this one.
+#                      the service restarts, the matter is still there, the vault closes and
+#                      opens again by its key, the person is revoked. With SSH-HOST the client
+#                      runs on that machine instead of this one.
 # The public origin stays out of the repository in config/local.env. The first
 # install writes it: EXMANAGER_ISSUER=https://NAME deploy/exmanager.sh install
+#
+# Private vaults: a person's vault is a gocryptfs folder (ciphertext in
+# var/state/exmanager/vault/PERSON) mounted at var/state/exmanager/data/private/PERSON
+# by its own user unit, so a restart of the service keeps it open. The key lives only in
+# XDG_RUNTIME_DIR (RAM). After a restart of the machine every vault is closed and the server
+# refuses that person, until the administrator opens it with the key kept off the server.
 set -eu
 
 PROJECT=$HOME/agents-projects/exmanager-core
@@ -22,7 +38,13 @@ STATE=$PROJECT/var/state/exmanager
 AUTH=$HOME/.local/state/exmanager-core/auth
 SETTINGS=$PROJECT/config/local.env
 BIN=$PROJECT/bin/current/exmanager-mcp
+HERE=$(cd "$(dirname "$0")" && pwd)
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+VAULTS=$STATE/vault
+KEYS=$XDG_RUNTIME_DIR/exmanager-core/keys
+GFS=$HOME/.local/share/exmanager-core/gocryptfs-2.7.0/gocryptfs
+GFS_URL=https://github.com/rfjakob/gocryptfs/releases/download/v2.7.0/gocryptfs_v2.7.0_linux-static_amd64.tar.gz
+GFS_SHA=3e2e2a5270921e01bfbb46ebc39b614d0146d6961a28de4ba9cc5d43534b8dcf
 
 say() { echo "exmanager: $*" >&2; }
 die() { say "$*"; exit 1; }
@@ -166,7 +188,12 @@ backup_cmd() (
         stage=$(mktemp -d "$root/.stage.XXXXXX")
         trap 'rm -rf "$stage"' EXIT
         if [ ! -d "$today" ]; then
-            cp -a "$STATE/data/." "$stage/"
+            # An open vault is a mount: its plain text stays out, the ciphertext is copied instead.
+            cp -a --one-file-system "$STATE/data/." "$stage/"
+            if [ -d "$VAULTS" ]; then
+                install -d -m 700 "$stage/vault"
+                cp -a "$VAULTS/." "$stage/vault/"
+            fi
             chmod 700 "$stage"
         fi
         # The read-only source must exist; SQLite copies a consistent view of
@@ -187,10 +214,159 @@ backup_cmd() (
     done
 )
 
+vault_tool() {  # the static gocryptfs 2.7.0, downloaded once and checked by its checksum
+    if [ ! -x "$GFS" ]; then
+        tmp=$PROJECT/.tmp/gocryptfs.$$
+        rm -rf "$tmp" && install -d "$tmp"
+        curl -fsSL "$GFS_URL" -o "$tmp/gocryptfs.tgz" \
+            && echo "$GFS_SHA  $tmp/gocryptfs.tgz" | sha256sum -c --quiet \
+            && tar xzf "$tmp/gocryptfs.tgz" -C "$tmp" gocryptfs \
+            && install -d -m 755 "${GFS%/*}" && chmod 755 "$tmp/gocryptfs" && mv -T "$tmp/gocryptfs" "$GFS" \
+            || { rm -rf "$tmp"; die "gocryptfs 2.7.0 could not be downloaded and checked"; }
+        rm -rf "$tmp"
+    fi
+}
+
+vault_mounted() {  # MOUNT-POINT: read from the mount table; mountpoint(1) misses a dead FUSE mount
+    awk -v m="$(readlink -f "$1")" '$2 == m { f = 1 } END { exit !f }' /proc/mounts
+}
+
+vault_key() {  # PERSON COMMAND: the key on stdin goes to RAM only, never to a disk
+    [ "$(stat -f -c %T "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}")" = tmpfs ] \
+        || die "$XDG_RUNTIME_DIR is not RAM: a key must not be written to a disk"
+    [ -t 0 ] && die "give the key of $1 on stdin: deploy/exmanager.sh $2 $1 < KEY-FILE"
+    install -d -m 700 "$KEYS" "$KEYS/$1"
+    (umask 077; cat > "$KEYS/$1/key.new") || die "the key of $1 could not be read"
+    [ -s "$KEYS/$1/key.new" ] || { rm -f "$KEYS/$1/key.new"; die "the key of $1 on stdin is empty"; }
+    mv -T "$KEYS/$1/key.new" "$KEYS/$1/key"
+}
+
+vault_unit() { printf 'exmanager-core-vault@%s' "$1"; }
+
+vault_start() {  # PERSON: mount the cipher at the private folder; says why when it does not open
+    mount=$STATE/data/private/$1
+    unit=$(vault_unit "$1")
+    install -d -m 700 "$mount"
+    systemctl --user stop "$unit" 2> /dev/null || true
+    systemctl --user reset-failed "$unit" 2> /dev/null || true
+    systemd-run --user --quiet --unit "$unit" --property=Restart=on-failure -- \
+        "$HERE/vault-mount.sh" "$GFS" "$KEYS/$1/key" "$VAULTS/$1" "$mount" || return 1
+    for _ in $(seq 50); do
+        vault_mounted "$mount" && break
+        sleep 0.2
+    done
+    if ! vault_mounted "$mount"; then
+        systemctl --user stop "$unit" 2> /dev/null || true
+        systemctl --user reset-failed "$unit" 2> /dev/null || true
+        rm -rf "$KEYS/$1"  # a key that did not open the vault is not kept
+        say "the vault of $1 did not open: the key does not fit, or see journalctl --user -u $unit"
+        return 1
+    fi
+    chmod 700 "$mount"
+    install -d -m 700 "$mount/matters" "$mount/finds"
+}
+
+vault_create() {  # PERSON: a new encrypted vault; its key is in RAM already
+    vault_tool
+    [ ! -e "$VAULTS/$1" ] || die "$1 already has an encrypted vault"
+    install -d -m 700 "$VAULTS" "$VAULTS/$1"
+    # Output is dropped: init may show the master key.
+    "$GFS" -q -init -passfile "$KEYS/$1/key" "$VAULTS/$1" > /dev/null 2>&1 \
+        || die "gocryptfs could not create the vault of $1"
+    vault_start "$1" || die "the new vault of $1 did not open"
+}
+
+vault_open() {  # PERSON COMMAND: the vault is open when this returns
+    mount=$STATE/data/private/$1
+    [ -d "$VAULTS/$1" ] || die "$1 has no encrypted vault"
+    if vault_mounted "$mount"; then say "the vault of $1 is already open"; return 0; fi
+    [ -z "$(ls -A "$mount" 2> /dev/null)" ] \
+        || die "files lie in $mount outside the encryption; move them into the open vault by hand"
+    vault_tool
+    [ -s "$KEYS/$1/key" ] || vault_key "$1" "$2"
+    vault_start "$1"
+}
+
+vault_close() {  # PERSON: stop the unit, forget the key, remove the empty mount point; files stay
+    mount=$STATE/data/private/$1
+    unit=$(vault_unit "$1")
+    systemctl --user stop "$unit" 2> /dev/null || true
+    systemctl --user reset-failed "$unit" 2> /dev/null || true
+    fusermount3 -uz "$mount" 2> /dev/null || true
+    rm -rf "$KEYS/$1"
+    rmdir "$mount" 2> /dev/null || true
+}
+
+# Two folders hold the same entries: type, mode and name of everything, the bytes of every file.
+vault_same() {
+    a=$(mktemp)
+    b=$(mktemp)
+    (cd "$1" && find . -mindepth 1 -printf '%y %m %p\0' | sort -z) > "$a"
+    (cd "$2" && find . -mindepth 1 -printf '%y %m %p\0' | sort -z) > "$b"
+    cmp -s "$a" "$b" || { rm -f "$a" "$b"; return 1; }
+    (cd "$1" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) > "$a"
+    (cd "$2" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) > "$b"
+    cmp -s "$a" "$b"
+    same=$?
+    rm -f "$a" "$b"
+    return $same
+}
+
+vault_fill() {  # PERSON KEPT MOUNT: a new vault holding what KEPT has, mounted at MOUNT
+    install -d -m 700 "$VAULTS" "$VAULTS/$1" \
+        && "$GFS" -q -init -passfile "$KEYS/$1/key" "$VAULTS/$1" > /dev/null 2>&1 \
+        && vault_start "$1" && cp -a "$2/." "$3/" && vault_same "$2" "$3"
+}
+
 invite_cmd() {
     settings
-    "$BIN" invite "$1" --auth-dir "$AUTH" --issuer "$EXMANAGER_ISSUER"
-    install -d -m 700 "$STATE/data/private/$1" "$STATE/data/private/$1/matters" "$STATE/data/private/$1/finds"
+    person=$1
+    if [ -d "$VAULTS/$person" ]; then
+        vault_open "$person" invite
+    elif [ -d "$STATE/data/private/$person" ]; then
+        say "the vault of $person is a plain folder; to encrypt it: deploy/exmanager.sh encrypt $person < KEY-FILE"
+    else
+        vault_key "$person" invite
+        vault_create "$person"
+    fi
+    "$BIN" invite "$person" --auth-dir "$AUTH" --issuer "$EXMANAGER_ISSUER"
+    [ -d "$VAULTS/$person" ] || install -d -m 700 "$STATE/data/private/$person/matters" \
+        "$STATE/data/private/$person/finds"
+}
+
+open_cmd() {
+    settings
+    vault_open "$1" open
+}
+
+close_cmd() {
+    settings
+    vault_close "$1"
+}
+
+encrypt_cmd() {
+    settings
+    person=$1
+    plain=$STATE/data/private/$person
+    kept=$STATE/plain/$person
+    [ ! -e "$VAULTS/$person" ] || die "$person already has an encrypted vault"
+    [ -d "$plain" ] && ! vault_mounted "$plain" || die "$person has no plain vault to encrypt"
+    [ ! -e "$kept" ] || die "$kept is still there: look at it and remove it first"
+    vault_tool
+    vault_key "$person" encrypt
+    # Nobody writes into the vault while it is copied; the service comes back whatever happens.
+    systemctl --user stop exmanager-core-mcp.service
+    trap restart EXIT
+    install -d -m 700 "$STATE/plain"
+    mv -T "$plain" "$kept" || die "the plain vault could not be moved; nothing changed"
+    if vault_fill "$person" "$kept" "$plain"; then
+        say "the vault of $person is encrypted and open; the plain copy is kept in $kept until you remove it"
+    else
+        vault_close "$person"
+        rm -rf "$VAULTS/$person"
+        mv -T "$kept" "$plain" || say "the plain vault is kept in $kept; move it back to $plain by hand"
+        die "the vault of $person was not copied completely; its plain folder is back in place"
+    fi
 }
 
 revoke_cmd() {
@@ -209,16 +385,34 @@ check_cmd() {
         ssh "$host" "sh -s --$quoted" < "$PROJECT/deploy/signin.sh"
     }
     person=check-$(date +%s)
-    # a failed check leaves no invited person behind
-    trap 'revoke_cmd "$person" 2> /dev/null || true; rm -rf "$STATE/data/private/$person"' EXIT
+    keyfile=$(mktemp)
+    linkfile=$(mktemp)
+    chmod 600 "$keyfile"
+    # a failed check leaves no invited person and no vault behind
+    trap 'revoke_cmd "$person" 2> /dev/null || true; vault_close "$person" 2> /dev/null || true
+        rm -rf "$STATE/data/private/$person" "$VAULTS/$person"; rm -f "$keyfile" "$linkfile"' EXIT
     title="Sign-in check $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    token=$(client add "$EXMANAGER_ISSUER" "$(invite_cmd "$person")" "$title")
+    head -c 32 /dev/urandom | base64 -w0 > "$keyfile"
+    invite_cmd "$person" < "$keyfile" > "$linkfile"
+    token=$(client add "$EXMANAGER_ISSUER" "$(cat "$linkfile")" "$title")
+    vault=$STATE/data/private/$person
+    [ -d "$VAULTS/$person" ] && vault_mounted "$vault" || die "the vault of $person is not encrypted and open"
+    plain_in() { grep -r -a -q -F "$title" "$1" 2> /dev/null; }
+    plain_in "$VAULTS/$person" && die "the matter lies in plain text in the cipher folder"
+    plain_in "$vault" || die "the matter is not in the open vault"
     restart
     client list "$EXMANAGER_ISSUER" "$token" | grep -q "$title" || die "the matter is not there after the restart"
+    vault_close "$person"
+    if client list "$EXMANAGER_ISSUER" "$token" 2> /dev/null | grep -q "$title"; then
+        die "the closed vault still answers"
+    fi
+    vault_open "$person" open < "$keyfile"
+    client list "$EXMANAGER_ISSUER" "$token" | grep -q "$title" || die "the matter is not there after the vault opened again"
     revoke_cmd "$person"
     client list "$EXMANAGER_ISSUER" "$token" 2> /dev/null && die "$person still has access"
-    rm -rf "$STATE/data/private/$person"
-    say "$person signed in, added a matter, kept it over a restart and lost access on revoke"
+    vault_close "$person"
+    rm -rf "$STATE/data/private/$person" "$VAULTS/$person"
+    say "$person signed in, added a matter in an encrypted vault, kept it over a restart and over close and open by key, and lost access on revoke"
 }
 
 case "${1:-}" in
@@ -227,7 +421,10 @@ case "${1:-}" in
     auto) auto_cmd ;;
     backup) backup_cmd ;;
     invite) [ -n "${2:-}" ] || die "give the person ID"; invite_cmd "$2" ;;
+    open) [ -n "${2:-}" ] || die "give the person ID"; open_cmd "$2" ;;
+    close) [ -n "${2:-}" ] || die "give the person ID"; close_cmd "$2" ;;
+    encrypt) [ -n "${2:-}" ] || die "give the person ID"; encrypt_cmd "$2" ;;
     revoke) [ -n "${2:-}" ] || die "give the person ID"; revoke_cmd "$2" ;;
     check) check_cmd "${2:-}" ;;
-    *) die "install [COMMIT] | rollback | auto | backup | invite PERSON-ID | revoke PERSON-ID | check [SSH-HOST]" ;;
+    *) die "install [COMMIT] | rollback | auto | backup | invite PERSON-ID | open PERSON-ID | close PERSON-ID | encrypt PERSON-ID | revoke PERSON-ID | check [SSH-HOST]" ;;
 esac
