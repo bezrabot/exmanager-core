@@ -41,6 +41,9 @@ INSTRUCTION = (
 )
 
 
+from morning_delivery import _matching_draft
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None  # Never forward the bearer token to another origin.
@@ -155,6 +158,12 @@ def kept_reply(kind):
     return "Сообщение получил и сохранил."
 
 
+def request_id(message_id, text):
+    """Stable for one answer. UserIO refuses an id reused with other text, and an
+    unsent draft of an earlier attempt must not block the next one."""
+    return "exmanager-secretary-" + hashlib.sha256(f"{message_id}\n{text}".encode()).hexdigest()[:24]
+
+
 def claim_path(home, message_id):
     digest = hashlib.sha256(message_id.encode()).hexdigest()
     return home / "secretary-claims" / f"{digest}.json"
@@ -242,15 +251,6 @@ def _userio_call(config, name, arguments):
     if content and isinstance(content[0].get("text"), str):
         return json.loads(content[0]["text"])
     raise RuntimeError("UserIO returned no structured result")
-
-
-def _matching_draft(result, chat, text):
-    draft = result.get("draft") or {}
-    if (not result.get("ok") or not draft.get("id")
-            or draft.get("conversation_id") != chat or draft.get("body") != text
-            or draft.get("attachment_upload_ids")):
-        raise RuntimeError("UserIO did not confirm the exact text-only draft")
-    return draft
 
 
 def _multipart(fields, filename, content_type, data):
@@ -360,8 +360,10 @@ def reconcile_claims(home, userio, state):
                 state["requeue"].pop(message_id, None)
                 finished += 1
                 continue
-        entry.unlink(missing_ok=True)
         state["requeue"][message_id] = {"chat": note.get("chat"), "received_at": note.get("received_at")}
+        # Saved before the claim goes, so a pass that dies next does not lose the message.
+        _write_entry(home / "secretary-state.json", state)
+        entry.unlink(missing_ok=True)
         released += 1
     return released, finished
 
@@ -427,9 +429,8 @@ def _reply_allowed(userio, chat_config):
 
 def _send_reply(userio, chat, message_id, reply_text):
     """One answer through the claim's stable request id, so it never goes out twice."""
-    request_id = "exmanager-secretary-" + hashlib.sha256(message_id.encode()).hexdigest()[:24]
     return userio("userio.diagnostic.message", {
-        "conversation_id": chat, "request_id": request_id,
+        "conversation_id": chat, "request_id": request_id(message_id, reply_text),
         "body": reply_text, "direction": "outgoing",
     })
 
@@ -487,9 +488,9 @@ async def _answer_one(message, config, home, mcp, userio, model, asr, matters):
         if not result.get("ok"):
             raise RuntimeError("UserIO did not accept the diagnostic answer")
     else:
-        request_id = "exmanager-secretary-" + hashlib.sha256(message_id.encode()).hexdigest()[:24]
         draft = _matching_draft(await asyncio.to_thread(userio, "userio.messages.prepare", {
-            "conversation_id": chat, "text": reply_text, "request_id": request_id,
+            "conversation_id": chat, "text": reply_text,
+            "request_id": request_id(message_id, reply_text),
         }), chat, reply_text)
         note = json.loads(entry.read_text())
         note["draft_id"] = draft["id"]

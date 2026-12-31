@@ -45,7 +45,9 @@ class TestChat(unittest.IsolatedAsyncioTestCase):
         if name == "userio.messages.prepare":
             self.assertEqual(args["conversation_id"], CHAT)
             self.assertEqual(args["text"], MESSAGE["text"])
-            return {"ok": True, "draft": self.prepared}
+            return {"ok": True, "conversation_id": self.prepared.get("conversation_id"),
+                    "draft_id": self.prepared.get("id"), "body": self.prepared.get("body"),
+                    "expected_attachments": self.prepared.get("attachment_upload_ids", [])}
         if name == "userio.messages.send":
             self.assertFalse(self.sent)
             self.assertEqual(args, {"draft_id": "test-draft", "confirm": True,
