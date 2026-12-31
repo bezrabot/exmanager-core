@@ -64,7 +64,7 @@ def load_config(home):
             or origin.path not in ("", "/") or origin.query or origin.fragment):
         raise ValueError("UserIO endpoint must use HTTPS")
     model = urlsplit(config["model_base"])
-    if model.scheme != "https" or not model.hostname or model.path.rstrip("/") not in ("", "/v1") or model.query or model.fragment:
+    if model.scheme != "https" or not model.hostname or model.username or model.password or model.query or model.fragment:
         raise ValueError("model_base must be an HTTPS origin without a query")
     speech = config["transcription"]
     if not isinstance(speech, dict) or not all(isinstance(speech.get(key), str) and speech[key].strip() for key in ("base", "model", "key_file")):
@@ -371,14 +371,34 @@ def _model_user(matters, text):
     return "Открытые дела: " + json.dumps(listed, ensure_ascii=False) + "\nСообщение: " + text
 
 
+def _normalize(message):
+    """One message in the shape the pass works with, from either UserIO read."""
+    source = message.get("source") or {}
+    body = message.get("text")
+    return {
+        "message_id": source.get("message_id") or message.get("message_id"),
+        "direction": source.get("direction") or message.get("direction"),
+        "received_at": message.get("at") if message.get("at") is not None else message.get("received_at"),
+        "body": body if body is not None else message.get("body"),
+        "attachments": message.get("media") or message.get("attachments") or [],
+    }
+
+
 def _read_chat(userio, chat_config):
     """One chat read; the shape of a diagnostic test chat differs from Telegram."""
     chat = chat_config["conversation_id"]
     if chat_config.get("diagnostic"):
         return userio("userio.diagnostic.get", {"conversation_id": chat})
-    return userio("userio.channels.read", {
-        "chat_id": chat, "history_limit": HISTORY_LIMIT, "include_images": False,
+    target = userio("userio.channels.read", {
+        "chat_id": chat, "history_limit": 1, "include_images": False,
     })
+    history = userio("userio.messenger.history", {
+        "account_ref": chat_config["account_ref"], "conversation_id": chat,
+        "limit": HISTORY_LIMIT,
+    })
+    return {"ok": bool(target.get("ok") and history.get("ok")),
+            "chat": target.get("chat") or {},
+            "messages": [_normalize(m) for m in history.get("messages") or []]}
 
 
 def _chat_identity(batch, chat, chat_config):

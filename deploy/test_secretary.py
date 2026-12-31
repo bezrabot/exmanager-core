@@ -64,7 +64,11 @@ class TestChat(unittest.IsolatedAsyncioTestCase):
             if self.failed_reads:
                 raise RuntimeError("UserIO request did not complete")
             self.assertEqual(args["chat_id"], self._chat_of_read)
-            return {"ok": True, "chat": dict(self.chat, id=args["chat_id"]),
+            return {"ok": True, "chat": dict(self.chat, id=args["chat_id"])}
+        if name == "userio.messenger.history":
+            if self.failed_reads:
+                raise RuntimeError("UserIO request did not complete")
+            return {"ok": True, "account_ref": ACCOUNT, "conversation_id": self._chat_of_read,
                     "messages": list(self.messages)}
         if name == "userio.diagnostic.get":
             self.assertEqual(args["conversation_id"], self._chat_of_read)
