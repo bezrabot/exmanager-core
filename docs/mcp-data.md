@@ -11,6 +11,7 @@ FOLDER/
   private/INVENTED-ID/matters/  # the watcher's private Markdown records
   private/INVENTED-ID/finds/    # that person's Markdown finds
   private/INVENTED-ID/chats.json # that person's chat list and taken message links
+  private/INVENTED-ID/reminders.json # that person’s reminder settings, if changed
   private/INVENTED-ID/recordings/ # original voice bytes and source links
   private/INVENTED-ID/.history/ # private write intents and undo history
   shared/                     # only the current files of matters with viewers
@@ -65,12 +66,26 @@ actually said. The tool does not send anything or grant consent. A silent
 claim lasts five minutes and suppresses repeat handouts even to the same
 agent. Record `said` to prevent further handouts for that occasion.
 
-Reminders use the core defaults: UTC, quiet from 22:00 to 08:00, five
+By default reminders use UTC, quiet hours from 22:00 to 08:00, five
 messages per addressee per day, and an outside reminder starting one day
-before the due date. The daily count uses timestamps recorded by `said`;
+before the due date. In the web settings or with `reminder_settings`, the
+signed-in person can change the UTC offset (minutes east), quiet hours
+(local minutes since midnight in MCP) and daily limit for reminders to them.
+Omit `settings` to read; pass all four fields to replace:
+`{"settings":{"offset_min":180,"quiet_start_min":1320,"quiet_end_min":480,"max_per_day":5}}`.
+`undo_last` can undo these changes just like a matter edit. Other addressees
+still use defaults; their private settings are not read. The daily count
+uses timestamps recorded by `said`;
 older records without a timestamp still prevent repeats. A single
 top-level directory group is treated as home; without one, another doer
 is treated as outside. The watcher must confirm outside letters.
+
+The [inner loop](inner-loop.md) calls the same tool with
+`post_to_inbox: true` to post its own due/overdue reminders, without
+claiming outside letters. `reminder_inbox` lists the signed-in person's
+unacknowledged, visible due reminders, using the same durable standing.
+Acknowledging via `occasion` with `action: answered` removes the reminder
+from the inbox without resetting its standing.
 
 ## Chat list and message intake
 
@@ -117,7 +132,7 @@ The command prints one line and succeeds in every decided case:
 - `already taken` — the same message link was taken before; the model is
   not called again.
 
-Only the chat id is kept for a chat that is not allowed. The message text
+Only the chat id is kept for a chat that is not allowed. With immediate intake the message text
 itself is never stored: for an allowed chat the vault keeps the link in
 `chats.json` and, for each promise, the find. A failing or unreadable model
 answer exits with an error and stores nothing, so the same message can be
@@ -126,6 +141,13 @@ nothing is stored after a no. A find is written before its mark; if the
 process stops in between, the find itself counts as the mark. A find taken
 back with `undo_last` leaves the message taken; `--forget` the chat to read
 it again.
+
+For scheduled review, pass `--defer` in place of all model options.
+Only an explicitly approved chat queues message text in the same private
+vault. The next `review_chat_messages` MCP pass marks the link taken and
+removes the queued text after review. Refusing or forgetting the chat also
+clears its queue. Immediate intake and scheduled review share the same
+find and taken-link logic.
 
 ## Voice intake
 
@@ -174,3 +196,46 @@ changes have been undone). This retains the original for retry. To also
 take the recording out of intake, pause deliveries and move its entire
 entry directory to an archive inside the same vault. Move it back to
 restore it. No recording download is exposed through MCP.
+
+## Meeting transcripts
+
+Use `meeting-intake` from a trusted local importer with an already
+provisioned person. This is the same handoff for a UTF-8 transcript exported
+by a UserIO recorder or a transcript file supplied by the person. The
+importer resolves the person ID from its authenticated account mapping, not
+from the transcript. Get all participants' consent **before recording** and
+verify that it covers sending the transcript to the configured model before
+using `--consent yes`. Without this explicit attestation the command does
+not read the file or send anything. Do not expose this command remotely.
+
+```sh
+exmanager-mcp meeting-intake PERSON-ID --data /path/to/data \
+  --transcript /private/transcript.txt --source https://recorder.invalid/meetings/ID \
+  --consent yes --model-base https://model.invalid/v1 --model MODEL \
+  --timeout-seconds 30
+```
+
+For recorder exports, pass the stable credential-free source URL. Omit
+`--source` for a local file; its canonical `file:` URL is the source. Keep
+the source under its existing access controls. The model receives the
+transcript text, not the source URL. Use speaker labels on transcript lines
+and a private model endpoint authorized for this text (`--key-file` is
+optional, as with message intake).
+
+The command prints `found N`, `already taken` for a source with existing
+meeting finds in that vault, or `nothing` when there was no commitment.
+Model errors or invalid excerpts leave the vault without new finds; retry
+the same input after correcting the problem. An empty result is not kept.
+The full transcript stays at the source. The private find keeps the source
+and a checked excerpt, plus any explicitly stated doer, needed-by and
+deadline words from that excerpt. Review the excerpt and answer each find
+through the existing MCP `finds` tool; only a yes creates a private matter.
+
+At confirmation, a role is assigned if its label matches exactly one
+person already visible to the watcher (by name or ID). Otherwise the
+matter keeps the watcher's default role; an unresolved stated role is
+reported. Only an explicit calendar date (`YYYY-MM-DD`, at UTC midnight)
+or RFC 3339 timestamp can set the matter's due date automatically.
+A relative or otherwise ambiguous deadline stays as spoken in the find,
+with a warning to set the calendar date separately. Undo uses `undo_last`;
+undoing the original import removes its finds and permits reimport.

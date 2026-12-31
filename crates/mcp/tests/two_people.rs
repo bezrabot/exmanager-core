@@ -36,6 +36,7 @@ fn matter(key: &str, title: &str, watcher: &str, within: Option<&str>, viewers: 
         due: None,
         source: Some(format!("{key}-source")),
         state: State::Open,
+        herder: None,
     }
 }
 
@@ -46,6 +47,7 @@ fn find(key: &str, person: &str, text: &str, at: i64) -> Find {
         text: text.into(),
         source: format!("{key}-chat"),
         found_at: at,
+        meeting: None,
         answer: None,
     }
 }
@@ -283,7 +285,8 @@ async fn work(url: &str, who: &str, protocol: Protocol, first: bool) -> Vec<Stri
     let mut c = Client::connect(url, token, protocol).await;
     let (_, tools) = c.post("tools/list", None, json!({})).await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 17);
+    assert!(tools.iter().any(|tool| tool["name"] == "reminder_settings"));
     assert!(tools.iter().any(|tool| tool["name"] == "occasion"));
 
     let (list, _, hint) = c.tool("list_matters", json!({})).await;
@@ -556,5 +559,16 @@ async fn an_unknown_token_gets_nothing() {
     stop.cancel();
 }
 
+#[cfg(unix)]
+#[path = "two_people/memory.rs"]
+mod memory;
 #[path = "two_people/restart.rs"]
 mod restart;
+#[path = "two_people/take.rs"]
+mod take;
+
+#[path = "two_people/waits.rs"]
+mod waits;
+
+#[path = "fixtures/agent_handoff.rs"]
+mod agent_handoff;

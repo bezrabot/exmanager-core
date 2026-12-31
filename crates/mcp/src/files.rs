@@ -2,10 +2,13 @@
 //! The lock spans reading the snapshots, deciding, and publishing a batch.
 
 mod plan;
+pub(crate) mod preferences;
 pub(crate) mod recordings;
 mod reminders;
 
-use crate::book::{self, Book, Edit, Find, Refusal};
+use crate::book::{self, Book, Change, Edit, Find, Refusal};
+use crate::server::memory::{Candidate, Document};
+use crate::views;
 use exmanager_core::Millis;
 use exmanager_core::matters::{Matter, may_see};
 use exmanager_core::occasions::{AgentId, Decision, Occasion};
@@ -17,6 +20,7 @@ use matters_in_files::{Load, OccasionStore, Snapshot, Store, StoreError};
 use plan::{affected, conflict, key, matter_folder, owner, plan, private, refused};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,7 +32,7 @@ pub struct Files {
 
 pub(crate) struct Opened<'a> {
     files: &'a Files,
-    person: &'a PersonId,
+    pub(crate) person: &'a PersonId,
     _lock: File,
     pub book: Book,
     pub warnings: Vec<String>,
@@ -223,6 +227,34 @@ impl Opened<'_> {
         };
     }
 
+    pub(crate) fn memory_candidates(&self, now: Millis) -> BTreeMap<String, Candidate> {
+        self.matters
+            .iter()
+            .filter_map(|snapshot| {
+                let doc = snapshot.document();
+                let matter = &doc.record;
+                if !matter.viewers.is_empty()
+                    || matter.watcher != *self.person
+                    || !may_see(matter, self.person)
+                {
+                    return None;
+                }
+                Some((
+                    matter.id.0.clone(),
+                    Candidate {
+                        path: snapshot.path().to_owned(),
+                        exact_text: snapshot.text().to_owned(),
+                        document: Document {
+                            id: matter.id.0.clone(),
+                            text: format!("{}\n{}", matter.title, doc.body),
+                        },
+                        view: views::view(&self.book, self.person, matter, now),
+                    },
+                ))
+            })
+            .collect()
+    }
+
     pub(crate) fn revision(&self, id: &str) -> Result<String, Refusal> {
         self.matters
             .iter()
@@ -260,11 +292,48 @@ impl Opened<'_> {
         })
     }
 
+    pub(crate) fn change_matter(
+        &mut self,
+        id: &str,
+        expected: Option<&str>,
+        change: Change,
+    ) -> Result<Edit, Refusal> {
+        if let Some(expected) = expected
+            && self.revision(id)? != expected
+        {
+            return Err(Refusal::Invalid(
+                "Conflict: changed on disk; reload before writing".into(),
+            ));
+        }
+        let edit = book::change(&self.book, self.person, id, change)?;
+        self.write(&edit)?;
+        Ok(edit)
+    }
+
     pub(crate) fn write(&mut self, edit: &Edit) -> Result<(), Refusal> {
         if edit.matters.is_empty() && edit.finds.is_empty() {
             return Ok(());
         }
         let watcher = owner(self.person, edit)?;
+        self.commit(watcher, |key| {
+            plan(
+                key,
+                &self.files.root,
+                self.person,
+                edit,
+                &self.matters,
+                &self.finds,
+            )
+        })?;
+        book::apply(&mut self.book, edit);
+        Ok(())
+    }
+
+    fn commit(
+        &self,
+        watcher: &PersonId,
+        batch: impl FnOnce(String) -> Result<Batch, Refusal>,
+    ) -> Result<(), Refusal> {
         let (index_path, mut index) = self.index()?;
         let destination = self.journal_for(watcher)?;
         let root = &self.files.root;
@@ -275,21 +344,12 @@ impl Opened<'_> {
             .recover()
             .map_err(|error| scoped(error, watcher == self.person))?;
         index.push(watcher.clone());
-        let batch = plan(
-            key(self.person, index.len()),
-            root,
-            self.person,
-            edit,
-            &self.matters,
-            &self.finds,
-        )?;
+        let batch = batch(key(self.person, index.len()))?;
         let exists = index_path.exists();
         write_json(&index_path, &index, exists).map_err(refused)?;
         journal
             .commit(&batch)
-            .map_err(|error| scoped(error, watcher == self.person))?;
-        book::apply(&mut self.book, edit);
-        Ok(())
+            .map_err(|error| scoped(error, watcher == self.person))
     }
 
     // A set-aside forward edit or undo is a failed attempt, not an undo

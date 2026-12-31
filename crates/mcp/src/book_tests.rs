@@ -33,6 +33,7 @@ pub(crate) fn two_people() -> Book {
             text: "Call the plumber".into(),
             source: "chat 1".into(),
             found_at: 5,
+            meeting: None,
             answer: None,
         }],
     }
@@ -73,6 +74,49 @@ fn a_hidden_matter_is_refused_like_a_missing_one() {
 }
 
 #[test]
+fn wait_edits_validate_matter_targets_without_revealing_hidden_ones() {
+    let book = two_people();
+    let boris = person("boris");
+    let for_matter = |id: &str| vec![Wait::Matter(MatterId(id.into()))];
+    for id in ["a-top", "missing"] {
+        let waits = for_matter(id);
+        assert!(matches!(
+            validate_waits(&book, &boris, &waits),
+            Err(Refusal::NotFound(_))
+        ));
+    }
+    let waits = vec![
+        Wait::Matter(MatterId("shared".into())),
+        Wait::Until(42),
+        Wait::AnswerFrom(boris.clone()),
+    ];
+    let edit = change(
+        &book,
+        &boris,
+        "b-top",
+        Change {
+            waits_for: Some(waits.clone()),
+            ..Change::default()
+        },
+    )
+    .unwrap();
+    let booked = applied(&book, &edit);
+    let unchanged = change(&booked, &boris, "b-top", Change::default()).unwrap();
+    assert_eq!(unchanged.matters[0].1.waits_for, waits);
+    let cleared = change(
+        &booked,
+        &boris,
+        "b-top",
+        Change {
+            waits_for: Some(vec![]),
+            ..Change::default()
+        },
+    )
+    .unwrap();
+    assert!(cleared.matters[0].1.waits_for.is_empty());
+}
+
+#[test]
 fn a_new_matter_is_private_to_its_author() {
     let book = two_people();
     let new = NewMatter {
@@ -86,6 +130,76 @@ fn a_new_matter_is_private_to_its_author() {
     assert_eq!(matter.watcher, person("boris"));
     assert!(matter.viewers.is_empty());
     assert_eq!(matter.within, Some(MatterId("shared".into())));
+}
+
+#[test]
+fn a_viewer_takes_a_free_matter_and_release_gives_it_back() {
+    let book = two_people();
+    let boris = person("boris");
+    let anna = person("anna");
+    // Anna needs the shared matter herself, so it is free for Boris.
+    assert_eq!(holding(&book.matters[3], &boris), Holding::Free);
+    let edit = take(&book, &boris, "shared", Take::Hold).unwrap();
+    let held = &edit.matters[0].1;
+    assert_eq!(held.doer, Party::Person(boris.clone()));
+    assert_eq!(held.watcher, anna);
+
+    let mut now = book.clone();
+    apply(&mut now, &edit);
+    // Holding it again changes nothing, and Anna is refused naming the holder.
+    assert_eq!(
+        take(&now, &boris, "shared", Take::Hold),
+        Ok(Edit::default())
+    );
+    assert_eq!(
+        take(&now, &anna, "shared", Take::Hold)
+            .unwrap_err()
+            .to_string(),
+        "boris holds this matter"
+    );
+    assert_eq!(
+        take(&book, &boris, "a-top", Take::Hold),
+        Err(Refusal::NotFound("a-top".into()))
+    );
+
+    assert_eq!(
+        undo(&now, &edit).unwrap().matters[0].1,
+        book.matters[3].clone()
+    );
+    let released = take(&now, &boris, "shared", Take::Release).unwrap();
+    assert_eq!(released.matters[0].1.doer, Party::Person(anna.clone()));
+    assert_eq!(
+        take(&book, &boris, "shared", Take::Release)
+            .unwrap_err()
+            .to_string(),
+        "anna holds this matter"
+    );
+}
+
+#[test]
+fn only_the_watcher_hands_a_matter_to_somebody_who_sees_it() {
+    let book = two_people();
+    let anna = person("anna");
+    let boris = person("boris");
+    let handed = take(&book, &anna, "shared", Take::HandTo(boris.clone())).unwrap();
+    assert_eq!(handed.matters[0].1.doer, Party::Person(boris.clone()));
+    assert!(matches!(
+        take(&book, &boris, "shared", Take::HandTo(anna.clone())),
+        Err(Refusal::NotAllowed(_))
+    ));
+    assert_eq!(
+        take(&book, &anna, "shared", Take::HandTo(person("clara")))
+            .unwrap_err()
+            .to_string(),
+        "clara does not see this matter; share it first?"
+    );
+    let mut promised = matter("promised", "boris", None);
+    promised.needed_by = Party::Person(anna.clone());
+    use exmanager_core::people::GroupId;
+    assert_eq!(holding(&promised, &boris), Holding::Mine);
+    assert_eq!(holding(&promised, &anna), Holding::Theirs(boris.clone()));
+    promised.doer = Party::Group(GroupId("pair".into()));
+    assert_eq!(holding(&promised, &boris), Holding::Free);
 }
 
 #[test]

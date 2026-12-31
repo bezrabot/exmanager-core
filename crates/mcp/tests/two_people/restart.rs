@@ -396,3 +396,105 @@ async fn undo_skips_set_aside_attempts_and_reports_them_once_without_paths() {
     stop.cancel();
     handle.await.unwrap();
 }
+
+#[tokio::test]
+async fn inner_pass_posts_once_and_reviews_only_the_persons_allowed_chat() {
+    use exmanager_mcp::messages::{Message, decide, defer};
+
+    let temp = tempfile::tempdir().unwrap();
+    let files = seed(temp.path());
+    let owner = id("anna");
+    let message = |chat: &str| Message {
+        chat: chat.into(),
+        link: format!("https://chat.invalid/{chat}/1"),
+        author: "invented-sender".into(),
+        at: NOON,
+        text: format!("invented message in {chat}"),
+        matter: Some("shared-office".into()),
+    };
+    decide(&files, &owner, "allowed", true, "work").unwrap();
+    defer(&files, &owner, &message("allowed")).unwrap();
+    defer(&files, &owner, &message("undecided")).unwrap();
+
+    let (url, stop, handle) = start_files(files).await;
+    let mut inner = Client::connect(&url, ANNA_TOKEN, Protocol::New).await;
+    let mut outer = Client::connect(&url, ANNA_TOKEN, Protocol::Old).await;
+    let mut other = Client::connect(&url, BORIS_TOKEN, Protocol::New).await;
+    let (result, error, _) = inner
+        .tool(
+            "add_matter",
+            json!({
+                "title": "Invented due reminder",
+                "doer": "person:invented-outsider",
+                "due": NOON - 86_400_000
+            }),
+        )
+        .await;
+    assert!(!error, "{result}");
+    let matter = &result["changed"][0]["id"];
+
+    let args = json!({"agent":"inner", "post_to_inbox":true});
+    for count in [1, 0] {
+        let (posted, error, _) = inner.tool("what_to_say_now", args.clone()).await;
+        assert!(!error, "{posted}");
+        assert_eq!(posted["posted"].as_array().unwrap().len(), count);
+    }
+    let (inbox, error, _) = outer.tool("reminder_inbox", json!({})).await;
+    assert!(!error, "{inbox}");
+    assert_eq!(inbox["reminders"].as_array().unwrap().len(), 1);
+    let reminder = &inbox["reminders"][0];
+    assert_eq!(reminder["id"], *matter);
+    assert_eq!(
+        inner.tool("list_matters", json!({})).await.0["person"],
+        "anna"
+    );
+    assert_eq!(reminder["agent"], "inner");
+    let (competing, error, _) = outer
+        .tool(
+            "occasion",
+            json!({
+                "id":matter, "reason":reminder["reason"], "action":"claim", "agent":"outer"
+            }),
+        )
+        .await;
+    assert!(!error, "{competing}");
+    assert_eq!(competing["speak"], false);
+    let (suggestions, error, _) = outer
+        .tool("what_to_say_now", json!({"agent":"outer"}))
+        .await;
+    assert!(!error, "{suggestions}");
+    assert_eq!(suggestions["reminders"].as_array().unwrap().len(), 1);
+    assert_eq!(suggestions["reminders"][0]["confirm_by"], "anna");
+    assert_eq!(
+        other.tool("reminder_inbox", json!({})).await.0["reminders"],
+        json!([])
+    );
+
+    assert_eq!(
+        other.tool("review_chat_messages", json!({})).await.0["messages"],
+        json!([])
+    );
+    let (pending, error, _) = inner.tool("review_chat_messages", json!({})).await;
+    assert!(!error, "{pending}");
+    assert_eq!(pending["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["person"], "anna");
+    assert_eq!(pending["messages"][0]["chat"], "allowed");
+    assert_eq!(
+        pending["messages"][0]["matter"],
+        json!(["anna", "shared-office"])
+    );
+    let args = json!({
+        "link":pending["messages"][0]["link"],
+        "promises":["Invented promise from the approved chat"]
+    });
+    let (finished, error, _) = outer.tool("review_chat_messages", args.clone()).await;
+    assert!(!error, "{finished}");
+    assert_eq!(finished["found"], 1);
+    assert_eq!(inner.tool("review_chat_messages", args).await.0["found"], 0);
+    assert_eq!(
+        inner.tool("review_chat_messages", json!({})).await.0["messages"],
+        json!([])
+    );
+    stop.cancel();
+    handle.await.unwrap();
+}

@@ -63,14 +63,17 @@ pub async fn serve(
     if !listener.local_addr()?.ip().is_loopback() {
         return Err(std::io::Error::other("MCP must listen on loopback"));
     }
+    let now = || chrono::Utc::now().timestamp_millis();
+    let page = super::page::routes(files.clone(), oauth.clone(), now);
     let router = mcp_router(
         files,
         Arc::new(oauth.clone()),
         oauth.challenge(),
         stop.child_token(),
-        || chrono::Utc::now().timestamp_millis(),
+        now,
         allowed_hosts(oauth.issuer()),
     )
+    .merge(page)
     .merge(oauth::http::routes(oauth));
     axum::serve(listener, router)
         .with_graceful_shutdown(async move { stop.cancelled_owned().await })

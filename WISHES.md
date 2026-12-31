@@ -18,7 +18,11 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 14. Later: a contribution ledger as one more connection, with the employee's consent.
 15. 30 December 2026: Accept Telegram voice messages from the start, transcribe them only on the configured OpenAI-compatible server, and keep the original for another try if recognition fails.
 
-16. 31 December 2026: People who write to the UserIO secretary from their own Telegram accounts can open a private ExManager matter and get a reply in the same chat, even if they have no AI app. Use the authenticated sender and the installed server's private directory to identify the person; do not create a matter or reply for an unknown account.
+16. 30 December 2026: Add a small settings form to the web page.
+
+17. 31 December 2026: Run the inner loop and deliver the morning message through the owner's existing UserIO Telegram connection; install and roll back its user units with the ExManager deploy script.
+
+18. 31 December 2026: People who write to the UserIO secretary from their own Telegram accounts can open a private ExManager matter and get a reply in the same chat, even if they have no AI app. Use the authenticated sender and the installed server's private directory to identify the person; do not create a matter or reply for an unknown account.
 
 ## Proposals of agents
 

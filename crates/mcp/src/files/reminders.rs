@@ -5,7 +5,7 @@ use crate::book::{Book, Refusal};
 use exmanager_core::Millis;
 use exmanager_core::occasions::{AgentId, Decision, Standing};
 use exmanager_core::people::PersonId;
-use exmanager_core::say::{Contacts, Input, Say, what_to_say_now};
+use exmanager_core::say::{Contacts, Input, Kind, Say, Settings, what_to_say_now};
 use matters_in_files::RecordedOccasion;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -17,6 +17,7 @@ fn suggestions(
     person: &PersonId,
     records: Vec<RecordedOccasion>,
     now: Millis,
+    settings: Settings,
 ) -> Vec<Say> {
     // Shared viewers can read a matter but do not speak on its watcher's behalf.
     let matters: Vec<_> = book
@@ -38,9 +39,16 @@ fn suggestions(
     let mut standings = BTreeMap::new();
     for record in records {
         if let Standing::Said { to, .. } = &record.standing
-            && record
-                .said_at
-                .is_some_and(|at| at <= now && at.div_euclid(DAY) == now.div_euclid(DAY))
+            && record.said_at.is_some_and(|at| {
+                let offset = if to == person {
+                    Millis::from(settings.offset_min) * 60_000
+                } else {
+                    0
+                };
+                at <= now
+                    && at.saturating_add(offset).div_euclid(DAY)
+                        == now.saturating_add(offset).div_euclid(DAY)
+            })
         {
             *sent_today.entry(to.clone()).or_default() += 1;
         }
@@ -53,23 +61,82 @@ fn suggestions(
         standings: &standings,
         // Consent is not tracked by this tool, so outside letters always ask.
         contacts: &Contacts::default(),
-        settings: &BTreeMap::new(),
+        settings: &BTreeMap::from([(person.clone(), settings)]),
         sent_today: &sent_today,
         now,
     })
 }
 
+// The standing itself is the durable in-app message. There is no separate
+// delivery write that could succeed while recording the send fails.
+fn inbox(book: &Book, person: &PersonId, records: Vec<RecordedOccasion>) -> Value {
+    let mut inbox: Vec<_> = records
+        .into_iter()
+        .filter_map(|record| {
+            let Standing::Said {
+                by,
+                to,
+                text,
+                answer: None,
+            } = record.standing
+            else {
+                return None;
+            };
+            let id = record.occasion.matter.0;
+            if &to != person
+                || !(record.occasion.reason.starts_with("due:")
+                    || record.occasion.reason.starts_with("overdue:"))
+                || crate::book::find_visible(book, person, &id).is_err()
+            {
+                return None;
+            }
+            Some((
+                record.said_at,
+                json!({
+                    "id": id, "reason": record.occasion.reason, "agent": by,
+                    "to": to, "text": text, "at": record.said_at,
+                }),
+            ))
+        })
+        .collect();
+    inbox.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    json!({ "reminders": inbox.into_iter().map(|(_, row)| row).collect::<Vec<_>>() })
+}
+
 impl Opened<'_> {
-    pub(crate) fn reminders(&mut self, agent: &AgentId, now: Millis) -> Result<Value, Refusal> {
-        let store = self.occasion_store()?;
-        let records = store.records().map_err(|_| {
+    pub(crate) fn reminder_inbox(&mut self) -> Result<Value, Refusal> {
+        let records = self.reminder_records()?;
+        Ok(inbox(&self.book, self.person, records))
+    }
+
+    fn reminder_records(&mut self) -> Result<Vec<RecordedOccasion>, Refusal> {
+        let records = self.occasion_store()?.records().map_err(|_| {
             Refusal::Invalid("occasion records are unavailable; no reminder was claimed".into())
         })?;
         if records.set_aside.is_some() {
             self.warnings.push(SET_ASIDE_NOTICE.into());
         }
+        Ok(records.value)
+    }
+
+    pub(crate) fn reminders(
+        &mut self,
+        agent: &AgentId,
+        now: Millis,
+        post_to_inbox: bool,
+    ) -> Result<Value, Refusal> {
+        let store = self.occasion_store()?;
+        let records = self.reminder_records()?;
         let mut reminders = Vec::new();
-        for say in suggestions(&self.book, self.person, records.value, now) {
+        let rules = self.preferences()?.reminder_rules();
+        for say in suggestions(&self.book, self.person, records, now, rules) {
+            if post_to_inbox
+                && (&say.to != self.person
+                    || say.confirm_by.is_some()
+                    || !matches!(say.kind, Kind::DueToday | Kind::Overdue))
+            {
+                continue;
+            }
             let claim = match store.claim(&say.occasion, agent, now) {
                 Ok(claim) => claim,
                 Err(_) if reminders.is_empty() => {
@@ -87,6 +154,27 @@ impl Opened<'_> {
                 self.warnings.push(SET_ASIDE_NOTICE.into());
             }
             if matches!(claim.value, Decision::Speak(_)) {
+                if post_to_inbox {
+                    let matter =
+                        crate::book::find_visible(&self.book, self.person, &say.occasion.matter.0)?;
+                    let prefix = match say.kind {
+                        Kind::Overdue => "Overdue",
+                        _ => "Due today",
+                    };
+                    let text = format!("{prefix}: {}", matter.title);
+                    if store
+                        .said(&say.occasion, agent, &say.to, text, now)
+                        .is_err()
+                    {
+                        let warning =
+                            "could not post the reminder; try again after the claim expires";
+                        if reminders.is_empty() {
+                            return Err(Refusal::Invalid(warning.into()));
+                        }
+                        self.warnings.push(warning.into());
+                        break;
+                    }
+                }
                 reminders.push(json!({
                     "id": say.occasion.matter,
                     "reason": say.occasion.reason,
@@ -97,7 +185,11 @@ impl Opened<'_> {
                 }));
             }
         }
-        Ok(json!({ "reminders": reminders }))
+        Ok(if post_to_inbox {
+            json!({ "posted": reminders })
+        } else {
+            json!({ "reminders": reminders })
+        })
     }
 }
 
@@ -126,6 +218,7 @@ mod tests {
             due: None,
             source: None,
             state: State::Open,
+            herder: None,
         };
         let shared = Matter {
             id: MatterId("shared".into()),
@@ -167,10 +260,34 @@ mod tests {
             }));
             records
         };
-        let planned = suggestions(&book, &anna, records(now - DAY), now);
+        let planned = suggestions(&book, &anna, records(now - DAY), now, Settings::default());
         assert_eq!(planned.len(), 1);
         assert_eq!(planned[0].kind, Kind::Answered);
         assert_eq!(planned[0].occasion.matter, own.id);
-        assert!(suggestions(&book, &anna, records(now), now).is_empty());
+        assert!(suggestions(&book, &anna, records(now), now, Settings::default()).is_empty());
+        let record = |matter, answer| RecordedOccasion {
+            occasion: Occasion {
+                matter,
+                reason: "due:1970-01-02".into(),
+            },
+            standing: Standing::Said {
+                by: AgentId("invented-inner".into()),
+                to: anna.clone(),
+                text: "Invented due item".into(),
+                answer,
+            },
+            said_at: Some(now),
+        };
+        let shown = inbox(
+            &book,
+            &anna,
+            vec![
+                record(own.id.clone(), None),
+                record(own.id, Some("Acknowledged".into())),
+                record(MatterId("hidden".into()), None),
+            ],
+        );
+        assert_eq!(shown["reminders"].as_array().unwrap().len(), 1);
+        assert_eq!(shown["reminders"][0]["id"], "own");
     }
 }

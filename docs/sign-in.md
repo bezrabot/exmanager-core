@@ -78,12 +78,16 @@ the old credentials stay unusable. There is no token-file option.
   fetch the document rather than using an old callback list.
 - The later public edge must use one HTTPS origin as `--issuer`, route
   `/mcp`, both well-known metadata paths, `/authorize`, `/register`,
-  `/token`, `/signin` and `/signin.js` to the same loopback server, and
+  `/token`, `/signin`, `/signin.js`, `/`, `/page.css` and `/page/*` to the
+  same loopback server, and
   preserve the browser's `Origin`, the request's `Host` (`/mcp` answers only
-  to the issuer's name and to loopback names) and the OAuth headers. Configure request
-  rate limits at that edge (in particular for public `/register`) and
-  do not log query strings, credential headers, or request/response
-  bodies. Changing the origin requires a new authorization directory and
+  to the issuer's name and to loopback names) and the OAuth headers. The
+  server allows up to 20 public registrations still awaiting a first
+  grant in a rolling 60-second window, shared by all callers. Above that
+  it returns HTTP 429 with `Retry-After: 60`. The budget survives a
+  restart and does not rely on forwarded addresses. Granted clients can
+  keep signing in and refreshing as before. The edge must not log query
+  strings, credential headers, or request/response bodies. Changing the origin requires a new authorization directory and
   new invitations. Live Claude and ChatGPT checks are a separate
   item.
 
@@ -110,15 +114,106 @@ commit; nothing is compiled on the server.
 EXMANAGER_ISSUER=https://NAME deploy/exmanager.sh install   # the first time
 deploy/exmanager.sh install [COMMIT]                        # later
 deploy/exmanager.sh rollback
-deploy/exmanager.sh invite PERSON-ID
+deploy/exmanager.sh invite PERSON-ID < KEY-FILE
+deploy/exmanager.sh open PERSON-ID < KEY-FILE               # after a restart of the machine
+deploy/exmanager.sh close PERSON-ID
+deploy/exmanager.sh encrypt PERSON-ID < KEY-FILE            # a plain vault becomes encrypted
 deploy/exmanager.sh revoke PERSON-ID
 deploy/exmanager.sh check [SSH-HOST]
 ```
 
 The public origin and the port stay in `config/local.env`, outside Git.
-A timer copies the data folder every day to `var/backups` and keeps the
-last seven days. `check` takes the whole way with an invented person:
-sign-in through the public name, a matter, a restart, revocation; with
-`SSH-HOST` the client runs on that machine. `install` opens the public
-name once with `publish NAME PORT`, whose edge passes every path of that
-one name to the server and leaves the browser's `Origin` as it is.
+The daily timer uses `sqlite3` and `flock` to copy the data folder and
+make a consistent SQLite backup of
+`~/.local/state/exmanager-core/auth/oauth.sqlite3` at
+`var/backups/exmanager/YYYY-MM-DD/auth.sqlite3`. The auth snapshot is
+`0600`, in a `0700` backup directory. The first complete snapshot of the
+day is kept on reruns, and the last seven daily directories are retained.
+`deploy/exmanager.sh backup` runs the same job manually. Keep a private
+copy on separate storage to recover from loss of the server disk.
+
+To restore authorization, stop `exmanager-core-mcp.service` with
+`systemctl --user`, keep the current auth directory aside for rollback,
+and restore `auth.sqlite3` as `oauth.sqlite3` (mode `0600`) in a fresh
+auth directory (mode `0700`). Keep the same issuer. Before reopening
+access, reapply any revocations made since the snapshot and replace
+affected invitations: restoring the database also restores its view of
+which credentials had been used or revoked.
+
+### Private vaults
+
+A person's private folder is a [gocryptfs](https://github.com/rfjakob/gocryptfs)
+2.7.0 vault, as [the trial](private-folder-trial.md) showed it: the
+ciphertext lies in `var/state/exmanager/vault/PERSON` (names encrypted
+too) and is mounted at `var/state/exmanager/data/private/PERSON` by a user
+unit of its own, `exmanager-core-vault@PERSON`. The binary is the static
+one from its release, checked by a fixed checksum, downloaded on first use
+to `~/.local/share/exmanager-core/gocryptfs-2.7.0`. Only this user gets
+into an open vault.
+
+The key is one line the administrator keeps **off the server** (a password
+manager, their own machine), for example from
+`head -c 32 /dev/urandom | base64 -w0 > KEY-FILE`. The server never writes
+it to a disk: `invite`, `open` and `encrypt` read it from stdin and keep it
+only in RAM, under `XDG_RUNTIME_DIR/exmanager-core/keys`. Losing it loses
+the vault.
+
+Who gives the key after a restart: **the administrator.** A restart of the
+service (`install`, `rollback`) keeps every vault open. A restart of the
+machine empties the RAM: every vault stays closed and the server refuses
+that person's calls with "private folder is unavailable", so their
+assistant does not work, until `deploy/exmanager.sh open PERSON-ID <
+KEY-FILE` is run for each. Nothing on the server's disk can open a vault.
+A key service on the server itself would open everything by itself, but
+would keep a key next to the vaults; that is the owner's decision and is
+not built.
+
+- `invite PERSON-ID < KEY-FILE`: a new person gets an encrypted vault. A
+  person whose vault is already encrypted gets a new invitation and, when
+  the vault is closed, must give the key too. A person with a plain folder
+  from before keeps it; `encrypt` moves it.
+- `encrypt PERSON-ID < KEY-FILE`: the service stops, the plain folder is
+  moved to `var/state/exmanager/plain/PERSON`, a new vault takes its place
+  with the same entries (every file's bytes are compared), then the service
+  starts again. If anything differs the plain folder is moved back. The
+  plain copy is kept until you remove it by hand; backups made before it is
+  removed hold plain text too.
+- `close PERSON-ID`: unmounts, forgets the key and removes the mount
+  point, so the server refuses that person. `open` mounts it again.
+- `revoke` ends the person's tokens; it does not close or delete the vault.
+
+A backup copies the ciphertext (`vault/` beside the data folders), never
+the plain text of an open vault: open vaults are mounts and the copy stays
+on one file system. To restore, put `data/` and `vault/` back and open each vault
+with its key. `check` proves the whole way with an invented person: the
+matter is in the open vault and not in the cipher folder, it is there after
+a restart of the service, gone when the vault is closed and back after
+`open` with the key.
+
+`check` with `SSH-HOST` runs the client on that machine instead. `install`
+opens the public name once with `publish NAME PORT`, whose edge passes
+every path of that one name to the server and leaves the browser's
+`Origin` as it is.
+
+The server installs every green `main` by itself: the
+`exmanager-core-auto.timer` runs `deploy/exmanager.sh auto` every minute.
+A release whose public page or `/mcp` does not answer is taken back and not
+tried again; so is one removed by `rollback`. To try it again, delete its
+line from `.tmp/auto.skip`.
+
+## Страница дел
+
+Откройте обычный адрес сервера в браузере и вставьте личную ссылку-приглашение.
+Можно также открыть приглашение и выбрать «Открыть дела». Если вы уже
+использовали одно приглашение для MCP, запросите другое: каждое действует
+только один раз. После входа сохраните обычный адрес сервера без приглашения.
+Выход на странице завершает только сеанс этого браузера. Отзыв доступа
+завершает также сеансы браузера.
+
+На вкладке «Сегодня» показаны ваши открытые шаги, которые можно начать.
+Кнопка «Закрыть» сразу закрывает дело и в MCP. Дерево и закрытые дела видны
+на вкладке «Проекты», а обещания и ожидания — на вкладке «Люди».
+Одни и те же права действуют на странице и в MCP. В настройках можно изменить
+смещение от UTC, тихие часы и дневной предел напоминаний для себя.
+Кнопка «Отменить последнее изменение» отменяет последнее изменение,
+сделанное от вашего имени на странице или через MCP.

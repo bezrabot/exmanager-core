@@ -1,5 +1,6 @@
-use crate::book::Refusal;
+use crate::book::{Refusal, Take};
 use crate::files::OccasionAction;
+use exmanager_core::matters::{MatterId, Wait};
 use exmanager_core::occasions::AgentId;
 use exmanager_core::people::PersonId;
 use rmcp::schemars;
@@ -12,6 +13,8 @@ pub(super) struct ListArgs {
     /// Include done and dropped matters.
     #[serde(default)]
     pub(super) all_states: bool,
+    /// `mine`: only what the person holds; `free`: only what nobody else holds.
+    pub(super) held: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -33,6 +36,30 @@ pub(super) struct AddArgs {
     pub(super) needed_by: Option<String>,
     /// Link to the message or call it came from.
     pub(super) source: Option<String>,
+    /// Visible matters, UTC timestamps, or people whose answer is needed.
+    #[serde(default)]
+    pub(super) waits_for: Vec<WaitArg>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub(super) enum WaitArg {
+    /// A visible matter id.
+    Matter(String),
+    /// Milliseconds since 1970 UTC.
+    Until(i64),
+    /// A person id; clear this wait when their answer arrives.
+    AnswerFrom(String),
+}
+
+impl From<WaitArg> for Wait {
+    fn from(arg: WaitArg) -> Self {
+        match arg {
+            WaitArg::Matter(id) => Self::Matter(MatterId(id)),
+            WaitArg::Until(at) => Self::Until(at),
+            WaitArg::AnswerFrom(id) => Self::AnswerFrom(PersonId(id)),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -57,6 +84,29 @@ pub(super) struct ChangeArgs {
     pub(super) share_with: Vec<String>,
     #[serde(default)]
     pub(super) unshare: Vec<String>,
+    /// Replace all waits; an empty list removes them, and omission keeps them.
+    pub(super) waits_for: Option<Vec<WaitArg>>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub(super) struct TakeArgs {
+    pub(super) id: String,
+    /// Give the held work back to whoever needs it.
+    #[serde(default)]
+    pub(super) release: bool,
+    /// As the watcher, hand the work to this person who sees the matter.
+    pub(super) hand_to: Option<String>,
+}
+
+impl TakeArgs {
+    pub(super) fn action(&self) -> Result<Take, Refusal> {
+        match (self.release, self.hand_to.as_deref()) {
+            (false, None) => Ok(Take::Hold),
+            (true, None) => Ok(Take::Release),
+            (false, Some(to)) => Ok(Take::HandTo(PersonId(to.into()))),
+            (true, Some(_)) => Err(Refusal::Invalid("use release or hand_to, not both".into())),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -68,7 +118,7 @@ pub(super) struct SplitArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(super) struct SearchArgs {
-    /// Words that must all occur in the title or source.
+    /// Words or a natural-language question. Exact hits come before meaning suggestions.
     pub(super) text: String,
 }
 
@@ -126,6 +176,9 @@ impl OccasionArgs {
 pub(super) struct ReminderArgs {
     /// A nonempty stable id for this agent, distinct from other agents of the same person.
     agent: String,
+    /// When true, only post the caller's own due reminders to their private inbox.
+    #[serde(default)]
+    pub(super) post_to_inbox: bool,
 }
 
 impl ReminderArgs {
@@ -138,16 +191,32 @@ impl ReminderArgs {
     }
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(super) struct ReviewArgs {
+    /// Omit both fields to list pending messages in approved chats.
+    pub(super) link: Option<String>,
+    /// Complete this message with these finds; an empty list means no promise.
+    pub(super) promises: Option<Vec<String>>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn reminders_require_a_nonempty_agent_id() {
-        assert!(ReminderArgs { agent: " ".into() }.agent().is_err());
+        assert!(
+            ReminderArgs {
+                agent: " ".into(),
+                post_to_inbox: false
+            }
+            .agent()
+            .is_err()
+        );
         assert_eq!(
             ReminderArgs {
-                agent: "invented-one".into()
+                agent: "invented-one".into(),
+                post_to_inbox: false
             }
             .agent()
             .unwrap(),
@@ -177,4 +246,9 @@ mod tests {
         args.reason.clear();
         assert!(args.action().is_err());
     }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(super) struct PreferenceArgs {
+    pub(super) settings: Option<crate::files::preferences::Preferences>,
 }

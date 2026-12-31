@@ -1,9 +1,8 @@
 //! A durable batch for a caller that already holds a lock covering all targets.
 //! The journal lives in the authorized vault, not beside the public targets.
 
-use crate::store::{
-    SetAside, StoreError, at, expect_current, publish, read_text, stage, sync_folder,
-};
+pub use crate::store::read_text;
+use crate::store::{SetAside, StoreError, at, expect_current, publish, stage, sync_folder};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;

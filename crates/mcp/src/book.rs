@@ -4,7 +4,7 @@
 //! like one that does not exist.
 
 use exmanager_core::Millis;
-use exmanager_core::matters::{Matter, MatterId, Party, State, may_see};
+use exmanager_core::matters::{Matter, MatterId, Party, State, Wait, may_see};
 use exmanager_core::people::{Directory, PersonId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -18,6 +18,8 @@ pub struct Find {
     pub text: String,
     pub source: String,
     pub found_at: Millis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<Box<crate::meeting::Details>>,
     /// `None` while it waits, then the person's yes or no.
     pub answer: Option<bool>,
 }
@@ -79,6 +81,91 @@ pub fn find_visible<'a>(
         .ok_or_else(|| Refusal::NotFound(id.to_owned()))
 }
 
+/// Who holds the work of a matter, seen from one person. The one who needs it
+/// does it themselves unless somebody else took it or was handed it: that
+/// state is free to take, a matter another person does is not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holding {
+    /// The caller does it.
+    Mine,
+    /// Another named person does it.
+    Theirs(PersonId),
+    /// Nobody else holds it, so the caller may take it.
+    Free,
+}
+
+pub fn holding(matter: &Matter, caller: &PersonId) -> Holding {
+    match &matter.doer {
+        Party::Person(who) if who == caller => Holding::Mine,
+        Party::Person(who) => {
+            if matches!(&matter.needed_by, Party::Person(needed) if needed == who) {
+                Holding::Free
+            } else {
+                Holding::Theirs(who.clone())
+            }
+        }
+        Party::Group(_) => Holding::Free,
+    }
+}
+
+fn held_by(matter: &Matter) -> String {
+    match &matter.doer {
+        Party::Person(who) => format!("{} holds this matter", who.0),
+        Party::Group(id) => format!("group {} does this matter", id.0),
+    }
+}
+
+/// One action on who does a matter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Take {
+    /// The caller becomes the doer.
+    Hold,
+    /// The caller gives the work back to whoever needs it.
+    Release,
+    /// The watcher gives the work to one person who sees the matter.
+    HandTo(PersonId),
+}
+
+/// A person who sees the matter takes it, releases what they hold, or, as the
+/// watcher, hands it on. Holding nothing changes, so a repeated call is safe.
+pub fn take(book: &Book, caller: &PersonId, id: &str, action: Take) -> Result<Edit, Refusal> {
+    let before = find_visible(book, caller, id)?;
+    let mut after = before.clone();
+    match action {
+        Take::Hold => match holding(before, caller) {
+            Holding::Theirs(_) => return Err(Refusal::NotAllowed(held_by(before))),
+            _ => after.doer = Party::Person(caller.clone()),
+        },
+        Take::Release => {
+            if holding(before, caller) != Holding::Mine {
+                return Err(Refusal::NotAllowed(held_by(before)));
+            }
+            after.doer = before.needed_by.clone();
+        }
+        Take::HandTo(person) => {
+            if before.watcher != *caller {
+                return Err(Refusal::NotAllowed(
+                    "only the watcher of a matter hands it on".into(),
+                ));
+            }
+            if !may_see(before, &person) {
+                return Err(Refusal::NotAllowed(format!(
+                    "{} does not see this matter; share it first?",
+                    person.0
+                )));
+            }
+            after.doer = Party::Person(person);
+        }
+    }
+    if after == *before {
+        return Ok(Edit::default());
+    }
+    Ok(Edit {
+        matters: vec![(Some(before.clone()), after)],
+        ..Edit::default()
+    })
+}
+
 /// A new matter as the caller describes it. Empty parties mean the caller.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NewMatter {
@@ -88,6 +175,16 @@ pub struct NewMatter {
     pub doer: Option<Party>,
     pub needed_by: Option<Party>,
     pub source: Option<String>,
+    pub waits_for: Vec<Wait>,
+}
+
+fn validate_waits(book: &Book, caller: &PersonId, waits: &[Wait]) -> Result<(), Refusal> {
+    for wait in waits {
+        if let Wait::Matter(id) = wait {
+            find_visible(book, caller, &id.0)?;
+        }
+    }
+    Ok(())
 }
 
 fn non_empty(title: &str) -> Result<String, Refusal> {
@@ -111,6 +208,7 @@ fn fresh(caller: &PersonId, id: String, title: String, within: Option<MatterId>)
         due: None,
         source: None,
         state: State::Open,
+        herder: None,
     }
 }
 
@@ -123,6 +221,8 @@ pub fn add(book: &Book, caller: &PersonId, id: String, new: NewMatter) -> Result
     let mut matter = fresh(caller, id, non_empty(&new.title)?, within);
     matter.due = new.due;
     matter.source = new.source;
+    validate_waits(book, caller, &new.waits_for)?;
+    matter.waits_for = new.waits_for;
     if let Some(doer) = new.doer {
         matter.doer = doer;
     }
@@ -145,9 +245,14 @@ pub struct Change {
     pub within: Option<Option<String>>,
     pub share_with: Vec<PersonId>,
     pub unshare: Vec<PersonId>,
+    pub waits_for: Option<Vec<Wait>>,
 }
 
-fn open_children<'a>(book: &'a Book, caller: &PersonId, id: &MatterId) -> Vec<&'a Matter> {
+pub(crate) fn open_children<'a>(
+    book: &'a Book,
+    caller: &PersonId,
+    id: &MatterId,
+) -> Vec<&'a Matter> {
     book.matters
         .iter()
         .filter(|m| m.within.as_ref() == Some(id) && m.state == State::Open && may_see(m, caller))
@@ -201,11 +306,20 @@ pub fn change(book: &Book, caller: &PersonId, id: &str, change: Change) -> Resul
                 "only the watcher of a matter shares it".into(),
             ));
         }
+        if before.herder.is_some() && !change.share_with.is_empty() {
+            return Err(Refusal::NotAllowed(
+                "a matter with private Herder work cannot be shared".into(),
+            ));
+        }
         after.viewers.extend(change.share_with.iter().cloned());
         for person in &change.unshare {
             after.viewers.remove(person);
         }
         after.viewers.remove(caller);
+    }
+    if let Some(waits_for) = change.waits_for {
+        validate_waits(book, caller, &waits_for)?;
+        after.waits_for = waits_for;
     }
     if let Some(state) = change.state {
         let open = open_children(book, caller, &before.id);
@@ -293,6 +407,9 @@ pub fn answer_find(
     if yes {
         let mut matter = fresh(caller, new_id, non_empty(&before.text)?, None);
         matter.source = Some(before.source.clone());
+        if let Some(details) = &before.meeting {
+            crate::meeting::apply_details(book, caller, details, &mut matter, &mut edit.warnings);
+        }
         edit.matters.push((None, matter));
     }
     Ok(edit)

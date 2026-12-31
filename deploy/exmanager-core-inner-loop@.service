@@ -1,0 +1,13 @@
+[Unit]
+Description=ExManager MCP inner loop (%i)
+After=exmanager-core-mcp.service
+ConditionPathExists=%h/.local/state/exmanager-core/inner-loop/%I/fast-agent.yaml
+ConditionPathExists=%h/.local/state/exmanager-core/inner-loop/%I/enabled
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/state/exmanager-core/inner-loop/%I
+ExecStart=%h/.local/share/exmanager-core/inner-loop-venv-0.11.10/bin/python %h/agents-projects/exmanager-core/bin/current/inner-loop.py %h/.local/state/exmanager-core/inner-loop/%I --gateway %h/.local/state/exmanager-core/model-gateway
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=10min

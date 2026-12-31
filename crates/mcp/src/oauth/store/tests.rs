@@ -171,3 +171,11 @@ fn clients_without_a_grant_go_after_a_day() {
     assert!(!has("idle"));
     assert!(has("used"));
 }
+
+#[test]
+fn registration_budget_rejects_at_and_above_the_limit() {
+    assert!(admits_registration(0));
+    assert!(admits_registration(REGISTRATION_LIMIT - 1));
+    assert!(!admits_registration(REGISTRATION_LIMIT));
+    assert!(!admits_registration(REGISTRATION_LIMIT + 1));
+}

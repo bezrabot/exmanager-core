@@ -2,8 +2,13 @@
 //! is absent from lists, counts, search, paths and links, as if it did not
 //! exist.
 
-use crate::book::{Book, Find, Refusal, find_visible, waiting_finds};
-use exmanager_core::matters::{Matter, MatterId, Party, State, Wait, may_see};
+mod wait_cycles;
+
+use crate::book::{Book, Find, Holding, Refusal, find_visible, holding, waiting_finds};
+use exmanager_core::Millis;
+use exmanager_core::matters::{
+    HerderWork, Matter, MatterId, Party, State, Wait, WorkState, may_see,
+};
 use exmanager_core::people::{GroupId, PersonId};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -21,6 +26,8 @@ pub struct MatterView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     pub state: &'static str,
+    /// Whether this open matter has no outstanding waits visible to the caller.
+    pub startable: bool,
     /// The visible matters above it, the top first. A hidden one ends the path.
     pub path: Vec<Step>,
     pub open_sub_matters: usize,
@@ -31,6 +38,8 @@ pub struct MatterView {
     pub shared_with: Vec<String>,
     pub due: Option<i64>,
     pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub herder: Option<HerderWork>,
 }
 
 pub fn party(party: &Party) -> String {
@@ -100,17 +109,39 @@ fn wait(book: &Book, caller: &PersonId, wait: &Wait) -> Option<String> {
     }
 }
 
-pub fn view(book: &Book, caller: &PersonId, matter: &Matter) -> MatterView {
+fn startable(book: &Book, caller: &PersonId, matter: &Matter, now: Millis) -> bool {
+    matter.state == State::Open
+        && matter
+            .herder
+            .as_ref()
+            .is_none_or(|work| work.state == WorkState::Cancelled)
+        && !matter.waits_for.iter().any(|wait| match wait {
+            Wait::Matter(id) => {
+                find_visible(book, caller, &id.0).is_ok_and(|target| target.state == State::Open)
+            }
+            Wait::Until(at) => now < *at,
+            Wait::AnswerFrom(_) => true,
+        })
+}
+
+pub fn view(book: &Book, caller: &PersonId, matter: &Matter, now: Millis) -> MatterView {
+    let doer_warning = match &matter.doer {
+        Party::Person(person) if !may_see(matter, person) => {
+            Some(format!("{} does not see this matter; share it?", person.0))
+        }
+        _ => None,
+    };
+    let cycle_warning = wait_cycles::warning(book, caller, matter);
+    let warning = match (doer_warning, cycle_warning) {
+        (Some(doer), Some(cycle)) => Some(format!("{doer} {cycle}")),
+        (doer, cycle) => doer.or(cycle),
+    };
     MatterView {
         id: matter.id.0.clone(),
         title: matter.title.clone(),
-        warning: match &matter.doer {
-            Party::Person(person) if !may_see(matter, person) => {
-                Some(format!("{} does not see this matter; share it?", person.0))
-            }
-            _ => None,
-        },
+        warning,
         state: state_name(matter.state),
+        startable: startable(book, caller, matter, now),
         path: path(book, caller, matter),
         open_sub_matters: visible(book, caller)
             .filter(|m| m.within.as_ref() == Some(&matter.id) && m.state == State::Open)
@@ -126,6 +157,7 @@ pub fn view(book: &Book, caller: &PersonId, matter: &Matter) -> MatterView {
         shared_with: matter.viewers.iter().map(|p| p.0.clone()).collect(),
         due: matter.due,
         source: matter.source.clone(),
+        herder: matter.herder.clone().filter(|_| &matter.watcher == caller),
     }
 }
 
@@ -136,9 +168,27 @@ pub struct Filter {
     pub within: Option<String>,
     /// Closed ones too.
     pub all_states: bool,
+    /// `Mine`: only what the caller does; `Free`: only what nobody else holds.
+    pub held: Option<Holding>,
 }
 
-pub fn list(book: &Book, caller: &PersonId, filter: &Filter) -> Result<Vec<MatterView>, Refusal> {
+/// `mine` or `free` for the [`Filter::held`] field.
+pub fn parse_held(text: &str) -> Result<Holding, Refusal> {
+    match text {
+        "mine" => Ok(Holding::Mine),
+        "free" => Ok(Holding::Free),
+        other => Err(Refusal::Invalid(format!(
+            "held {other} is not one of mine, free"
+        ))),
+    }
+}
+
+pub fn list(
+    book: &Book,
+    caller: &PersonId,
+    filter: &Filter,
+    now: Millis,
+) -> Result<Vec<MatterView>, Refusal> {
     let within = match &filter.within {
         Some(id) => Some(find_visible(book, caller, id)?.id.clone()),
         None => None,
@@ -146,19 +196,28 @@ pub fn list(book: &Book, caller: &PersonId, filter: &Filter) -> Result<Vec<Matte
     Ok(visible(book, caller)
         .filter(|m| within.is_none() || m.within == within)
         .filter(|m| filter.all_states || m.state == State::Open)
-        .map(|m| view(book, caller, m))
+        .filter(|m| {
+            filter.held.as_ref().is_none_or(|held| match held {
+                // `free` also shows what the caller holds: nobody else holds it.
+                Holding::Mine => holding(m, caller) == Holding::Mine,
+                Holding::Free => !matches!(holding(m, caller), Holding::Theirs(_)),
+                // `theirs` is never parsed from a request; nothing to show.
+                Holding::Theirs(_) => false,
+            })
+        })
+        .map(|m| view(book, caller, m, now))
         .collect())
 }
 
 /// Matters whose title or source holds every word, any case.
-pub fn search(book: &Book, caller: &PersonId, text: &str) -> Vec<MatterView> {
+pub fn search(book: &Book, caller: &PersonId, text: &str, now: Millis) -> Vec<MatterView> {
     let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
     visible(book, caller)
         .filter(|m| {
             let hay = format!("{} {}", m.title, m.source.as_deref().unwrap_or("")).to_lowercase();
             words.iter().all(|word| hay.contains(word.as_str()))
         })
-        .map(|m| view(book, caller, m))
+        .map(|m| view(book, caller, m, now))
         .collect()
 }
 
@@ -213,6 +272,8 @@ pub struct FindView {
     pub text: String,
     pub source: String,
     pub found_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<crate::meeting::Details>,
 }
 
 pub fn finds(book: &Book, caller: &PersonId) -> Vec<FindView> {
@@ -223,6 +284,7 @@ pub fn finds(book: &Book, caller: &PersonId) -> Vec<FindView> {
             text: f.text.clone(),
             source: f.source.clone(),
             found_at: f.found_at,
+            meeting: f.meeting.as_deref().cloned(),
         })
         .collect()
 }
@@ -252,24 +314,24 @@ mod tests {
         let book = two_people();
         let all = Filter::default();
         assert_eq!(
-            ids(&list(&book, &person("anna"), &all).unwrap()),
+            ids(&list(&book, &person("anna"), &all, 0).unwrap()),
             ["a-top", "a-sub", "shared"]
         );
         assert_eq!(
-            ids(&list(&book, &person("boris"), &all).unwrap()),
+            ids(&list(&book, &person("boris"), &all, 0).unwrap()),
             ["b-top", "shared"]
         );
         assert_eq!(
-            ids(&search(&book, &person("boris"), "TITLE of")),
+            ids(&search(&book, &person("boris"), "TITLE of", 0)),
             ["b-top", "shared"]
         );
-        assert!(search(&book, &person("boris"), "a-top").is_empty());
+        assert!(search(&book, &person("boris"), "a-top", 0).is_empty());
         let within_hidden = Filter {
             within: Some("a-top".into()),
             ..Filter::default()
         };
         assert_eq!(
-            list(&book, &person("boris"), &within_hidden),
+            list(&book, &person("boris"), &within_hidden, 0),
             Err(Refusal::NotFound("a-top".into()))
         );
     }
@@ -286,17 +348,20 @@ mod tests {
 
         let anna = person("anna");
         let step = find_visible(&book, &anna, "b-step").unwrap();
-        assert!(view(&book, &anna, step).path.is_empty());
+        assert!(view(&book, &anna, step, 0).path.is_empty());
         let given = find_visible(&book, &anna, "given").unwrap();
-        assert_eq!(ids_of(&view(&book, &anna, given).path), ["a-top", "a-sub"]);
+        assert_eq!(
+            ids_of(&view(&book, &anna, given, 0).path),
+            ["a-top", "a-sub"]
+        );
 
         let boris = person("boris");
         let given = find_visible(&book, &boris, "given").unwrap();
-        assert!(view(&book, &boris, given).path.is_empty());
+        assert!(view(&book, &boris, given, 0).path.is_empty());
         let top = find_visible(&book, &boris, "b-top").unwrap();
-        assert_eq!(view(&book, &boris, top).open_sub_matters, 1);
+        assert_eq!(view(&book, &boris, top, 0).open_sub_matters, 1);
         let a_sub = find_visible(&book, &anna, "a-sub").unwrap();
-        assert_eq!(view(&book, &anna, a_sub).open_sub_matters, 1);
+        assert_eq!(view(&book, &anna, a_sub, 0).open_sub_matters, 1);
     }
 
     fn ids_of(steps: &[Step]) -> Vec<&str> {
@@ -312,10 +377,62 @@ mod tests {
         ];
         let shared = &book.matters[3];
         assert_eq!(
-            view(&book, &person("boris"), shared).waits_for,
+            view(&book, &person("boris"), shared, 0).waits_for,
             ["answer:clara"]
         );
-        assert_eq!(view(&book, &person("anna"), shared).waits_for.len(), 2);
+        assert_eq!(view(&book, &person("anna"), shared, 0).waits_for.len(), 2);
+    }
+
+    #[test]
+    fn only_open_matters_without_an_outstanding_visible_wait_can_start() {
+        let mut book = two_people();
+        let anna = person("anna");
+        let boris = person("boris");
+        book.matters[3].waits_for = vec![Wait::Matter(MatterId("a-top".into())), Wait::Until(42)];
+
+        assert!(!startable(&book, &anna, &book.matters[3], 42));
+        assert!(!startable(&book, &boris, &book.matters[3], 41));
+        assert!(startable(&book, &boris, &book.matters[3], 42));
+
+        book.matters[0].state = State::Done;
+        assert!(startable(&book, &anna, &book.matters[3], 42));
+        book.matters[0].state = State::Dropped;
+        assert!(startable(&book, &anna, &book.matters[3], 42));
+
+        book.matters[3].waits_for.push(Wait::AnswerFrom(boris));
+        assert!(!startable(&book, &anna, &book.matters[3], 42));
+        book.matters[3].waits_for.clear();
+        book.matters[3].state = State::Done;
+        assert!(!startable(&book, &anna, &book.matters[3], 42));
+    }
+
+    #[test]
+    fn the_held_filter_shows_what_one_holds_and_what_is_free() {
+        let mut book = two_people();
+        // Boris holds the shared matter now.
+        book.matters[3].doer = Party::Person(person("boris"));
+        let held = |who: &str, held: Holding| {
+            list(
+                &book,
+                &person(who),
+                &Filter {
+                    held: Some(held),
+                    ..Filter::default()
+                },
+                0,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<String>>()
+        };
+        assert_eq!(held("boris", Holding::Mine), ["b-top", "shared"]);
+        assert_eq!(held("boris", Holding::Free), ["b-top", "shared"]);
+        assert_eq!(held("anna", Holding::Mine), ["a-top", "a-sub"]);
+        assert_eq!(held("anna", Holding::Free), ["a-top", "a-sub"]);
+        assert_eq!(parse_held("mine"), Ok(Holding::Mine));
+        assert_eq!(parse_held("free"), Ok(Holding::Free));
+        assert!(parse_held("theirs").is_err());
     }
 
     #[test]
