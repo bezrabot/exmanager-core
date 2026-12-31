@@ -153,6 +153,9 @@ impl OccasionArgs {
 pub(super) struct ReminderArgs {
     /// A nonempty stable id for this agent, distinct from other agents of the same person.
     agent: String,
+    /// When true, only post the caller's own due reminders to their private inbox.
+    #[serde(default)]
+    pub(super) post_to_inbox: bool,
 }
 
 impl ReminderArgs {
@@ -165,16 +168,32 @@ impl ReminderArgs {
     }
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(super) struct ReviewArgs {
+    /// Omit both fields to list pending messages in approved chats.
+    pub(super) link: Option<String>,
+    /// Complete this message with these finds; an empty list means no promise.
+    pub(super) promises: Option<Vec<String>>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn reminders_require_a_nonempty_agent_id() {
-        assert!(ReminderArgs { agent: " ".into() }.agent().is_err());
+        assert!(
+            ReminderArgs {
+                agent: " ".into(),
+                post_to_inbox: false
+            }
+            .agent()
+            .is_err()
+        );
         assert_eq!(
             ReminderArgs {
-                agent: "invented-one".into()
+                agent: "invented-one".into(),
+                post_to_inbox: false
             }
             .agent()
             .unwrap(),

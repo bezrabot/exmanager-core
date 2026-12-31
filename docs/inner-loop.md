@@ -1,0 +1,103 @@
+# Run ExManager's inner loop
+
+The inner loop is opt-in for each person. A systemd user timer starts a
+separate, one-pass FastAgent process on enable, then about every three
+hours. The process uses only the signed-in person's MCP tools. Dot, Claude
+and other agents can stay connected without any subscription or special
+coordination service.
+
+The worker first calls `what_to_say_now` with `post_to_inbox: true`. ExManager
+claims and posts the person's own due/overdue reminders in their private
+in-app inbox, using the same occasion records as outer agents. Delivery
+is the durable record itself, not a second write. An MCP client reads
+`reminder_inbox` and can acknowledge a reminder using `occasion` with
+`action: answered`. This hides it from the inbox, without allowing a repeat.
+Quiet hours and daily limits still apply. The worker does not send anything
+to Telegram, mail or counterparties. A connector for external delivery
+requires a separate setup and consent.
+
+Next, the worker takes batches from `review_chat_messages`. An approved
+connection queues incoming messages with the existing `message-intake`
+command using `--defer` **instead of** the model options. No text from an
+undecided or refused chat is queued. A low-cost model reviews each pending
+message without tools or conversation history; only that message is
+given to the model. The same MCP tool submits the findings, rechecks chat
+consent and marks the link taken. An outer agent may review it sooner
+through the same tool. Findings wait for the person, and nothing is sent
+to the chat. A failed review leaves the message available for a later pass.
+
+## Enable on the installed server
+
+These steps use a release that includes `inner-loop.py` and a dedicated
+FastAgent MCP 0.11.10 environment. Create it with Python 3.12 or later:
+
+```sh
+LOOP_VENV="$HOME/.local/share/exmanager-core/inner-loop-venv"
+python3.12 -m venv "$LOOP_VENV"
+"$LOOP_VENV/bin/python" -m pip install 'fast-agent-mcp==0.11.10'
+```
+
+Do not use a
+shared FastAgent home, a shared OAuth identity or a repository checkout
+for credentials. Use the model provider the person agreed to use for
+their approved chat messages.
+
+1. Make a directory (mode 0700), for example
+   `~/.local/state/exmanager-core/inner-loop/INVENTED-ID`. In it, create a
+   private `fast-agent.yaml` such as:
+
+   ```yaml
+   default_model: openai.gpt-4.1-mini
+   mcp:
+     servers:
+       exmanager:
+         transport: http
+         url: https://exmanager.invalid/mcp
+         auth:
+           oauth: true
+   ```
+
+   Use the installed MCP URL and provision the person's model credentials
+   in that home using FastAgent's normal provider setup. Run FastAgent
+   once interactively with that same home and server
+   (`"$LOOP_VENV/bin/fast-agent" --home "$LOOP_HOME" go -c "$LOOP_HOME/fast-agent.yaml" --servers exmanager`).
+   Complete [ExManager sign-in](sign-in.md) as this person and check that
+   the OAuth session is persisted by FastAgent's keyring and available to
+   the systemd user service. The loop needs no other person's access.
+
+2. Link the templates once from the installed checkout, then enable only
+   the intended instance:
+
+   ```sh
+   systemctl --user link "$PWD/deploy/exmanager-core-inner-loop@.service" \
+                         "$PWD/deploy/exmanager-core-inner-loop@.timer"
+   systemctl --user daemon-reload
+   systemctl --user enable --now exmanager-core-inner-loop@INVENTED-ID.timer
+   ```
+
+   For an immediate pass use
+   `systemctl --user start exmanager-core-inner-loop@INVENTED-ID.service`.
+   The journal reports counts without message contents.
+
+## Disable or replace
+
+For external-agent-only mode, stop both the schedule and any active pass:
+
+```sh
+systemctl --user disable --now exmanager-core-inner-loop@INVENTED-ID.timer
+systemctl --user stop exmanager-core-inner-loop@INVENTED-ID.service
+```
+
+This does not stop MCP or cancel an existing reminder record. Stop
+deferring new imports if nobody reviews the queue; an outer agent can
+finish pending messages over MCP. Remove the worker's local OAuth session
+when decommissioning it. Withdrawing chat approval deletes that chat's
+pending text. Normal undo still applies to findings.
+
+To replace FastAgent, override the service command or run another
+scheduler. Use a distinct stable agent ID for a different agent and the
+same MCP tools; there is no internal loop API or privileged data path.
+Before rolling back, stop the loop and finish reviewing queued messages
+or take a private backup: an older build may drop unknown queue fields
+when rewriting a chat list. If the release has no worker script, the
+service's file condition skips it.
