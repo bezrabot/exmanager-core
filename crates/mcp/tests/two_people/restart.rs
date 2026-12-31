@@ -410,6 +410,7 @@ async fn inner_pass_posts_once_and_reviews_only_the_persons_allowed_chat() {
         author: "invented-sender".into(),
         at: NOON,
         text: format!("invented message in {chat}"),
+        matter: Some("shared-office".into()),
     };
     decide(&files, &owner, "allowed", true, "work").unwrap();
     defer(&files, &owner, &message("allowed")).unwrap();
@@ -443,6 +444,10 @@ async fn inner_pass_posts_once_and_reviews_only_the_persons_allowed_chat() {
     assert_eq!(inbox["reminders"].as_array().unwrap().len(), 1);
     let reminder = &inbox["reminders"][0];
     assert_eq!(reminder["id"], *matter);
+    assert_eq!(
+        inner.tool("list_matters", json!({})).await.0["person"],
+        "anna"
+    );
     assert_eq!(reminder["agent"], "inner");
     let (competing, error, _) = outer
         .tool(
@@ -472,7 +477,12 @@ async fn inner_pass_posts_once_and_reviews_only_the_persons_allowed_chat() {
     let (pending, error, _) = inner.tool("review_chat_messages", json!({})).await;
     assert!(!error, "{pending}");
     assert_eq!(pending["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["person"], "anna");
     assert_eq!(pending["messages"][0]["chat"], "allowed");
+    assert_eq!(
+        pending["messages"][0]["matter"],
+        json!(["anna", "shared-office"])
+    );
     let args = json!({
         "link":pending["messages"][0]["link"],
         "promises":["Invented promise from the approved chat"]

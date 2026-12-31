@@ -169,7 +169,7 @@ impl ExManager {
         let now = (self.now)();
         self.read(&parts, move |book, who| {
             let matters = views::list(book, who, &filter, now)?;
-            Ok(serde_json::json!({ "count": matters.len(), "matters": matters }))
+            Ok(serde_json::json!({ "person": who.0, "count": matters.len(), "matters": matters }))
         })
         .await
     }
