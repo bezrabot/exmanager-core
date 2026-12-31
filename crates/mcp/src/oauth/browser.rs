@@ -24,7 +24,8 @@ pub(super) async fn invite_page() -> Html<String> {
         <p lang="ru">Откройте приглашение в том же браузере, который использует ваш клиент MCP.</p>
         <form method="post" action="/signin">
           <input type="hidden" name="invitation">
-          <button type="submit" disabled>Use invitation / Использовать приглашение</button>
+          <button type="submit" disabled>Use for MCP / Подключить MCP</button>
+          <button type="submit" formaction="/page/sign-in" disabled>Open matters / Открыть дела</button>
         </form>
         <p lang="en">You can also paste the whole invitation link on the sign-in page.</p>
         <p lang="ru">Можно также вставить ссылку целиком на странице входа.</p>
@@ -39,12 +40,12 @@ pub(super) async fn script() -> impl IntoResponse {
 if (/^[A-Za-z0-9_-]{43}$/.test(key)) {
   history.replaceState(null, "", "/signin");
   document.querySelector("input").value = key;
-  document.querySelector("button").disabled = false;
+  document.querySelectorAll("button").forEach(button => button.disabled = false);
 }"#,
     )
 }
 
-pub(super) fn same_origin(oauth: &OAuth, headers: &HeaderMap) -> bool {
+pub(crate) fn same_origin(oauth: &OAuth, headers: &HeaderMap) -> bool {
     let mut origins = headers.get_all(header::ORIGIN).iter();
     origins
         .next()
@@ -89,7 +90,7 @@ fn from_browser<'a>(
     name: &str,
 ) -> Option<&'a str> {
     if let Some(input) = pasted.map(str::trim).filter(|s| !s.is_empty()) {
-        return input.strip_prefix(prefix).filter(|key| valid_secret(key));
+        return pasted_key(prefix, input);
     }
     let mut found = cookies?.split(';').filter_map(|pair| {
         let (key, value) = pair.trim().split_once('=')?;
@@ -97,6 +98,13 @@ fn from_browser<'a>(
     });
     let candidate = found.next().filter(|v| valid_secret(v))?;
     found.next().is_none().then_some(candidate)
+}
+
+pub(super) fn pasted_key<'a>(prefix: &str, input: &'a str) -> Option<&'a str> {
+    input
+        .trim()
+        .strip_prefix(prefix)
+        .filter(|key| valid_secret(key))
 }
 
 pub(super) fn invitation_key(

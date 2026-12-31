@@ -49,6 +49,7 @@ fn transcribed(
             text,
             source: source.to_owned(),
             found_at: now,
+            meeting: None,
             answer: None,
         })],
         ..Edit::default()

@@ -1,4 +1,4 @@
-use super::store::Store;
+use super::store::{REGISTRATION_WINDOW_SECONDS, Store};
 use super::{ClientRecord, Method, OAuth, SCOPE, hash, network_url, secret, valid_secret};
 use axum::Json;
 use axum::extract::State;
@@ -134,15 +134,20 @@ pub(super) async fn register(
         result["client_secret_expires_at"] = json!(0);
     }
     let now = super::now();
-    if oauth
+    match oauth
         .0
         .store
-        .write(now, |tx| Store::register(tx, &id, &client, now, false))
-        .is_err()
+        .write(now, |tx| Store::register_pending(tx, &id, &client, now))
     {
-        return unavailable();
+        Ok(true) => (StatusCode::CREATED, Json(result)).into_response(),
+        Ok(false) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, REGISTRATION_WINDOW_SECONDS.to_string())],
+            Json(json!({"error": "temporarily_unavailable"})),
+        )
+            .into_response(),
+        Err(_) => unavailable(),
     }
-    (StatusCode::CREATED, Json(result)).into_response()
 }
 
 /// Never fetch a client-supplied URL unless the operator approved that exact
