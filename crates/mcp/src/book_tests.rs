@@ -33,6 +33,7 @@ pub(crate) fn two_people() -> Book {
             text: "Call the plumber".into(),
             source: "chat 1".into(),
             found_at: 5,
+            meeting: None,
             answer: None,
         }],
     }

@@ -18,6 +18,8 @@ pub struct Find {
     pub text: String,
     pub source: String,
     pub found_at: Millis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<Box<crate::meeting::Details>>,
     /// `None` while it waits, then the person's yes or no.
     pub answer: Option<bool>,
 }
@@ -310,6 +312,9 @@ pub fn answer_find(
     if yes {
         let mut matter = fresh(caller, new_id, non_empty(&before.text)?, None);
         matter.source = Some(before.source.clone());
+        if let Some(details) = &before.meeting {
+            crate::meeting::apply_details(book, caller, details, &mut matter, &mut edit.warnings);
+        }
         edit.matters.push((None, matter));
     }
     Ok(edit)

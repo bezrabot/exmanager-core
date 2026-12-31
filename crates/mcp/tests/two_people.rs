@@ -46,6 +46,7 @@ fn find(key: &str, person: &str, text: &str, at: i64) -> Find {
         text: text.into(),
         source: format!("{key}-chat"),
         found_at: at,
+        meeting: None,
         answer: None,
     }
 }

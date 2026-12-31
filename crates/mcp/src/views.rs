@@ -241,6 +241,8 @@ pub struct FindView {
     pub text: String,
     pub source: String,
     pub found_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<crate::meeting::Details>,
 }
 
 pub fn finds(book: &Book, caller: &PersonId) -> Vec<FindView> {
@@ -251,6 +253,7 @@ pub fn finds(book: &Book, caller: &PersonId) -> Vec<FindView> {
             text: f.text.clone(),
             source: f.source.clone(),
             found_at: f.found_at,
+            meeting: f.meeting.as_deref().cloned(),
         })
         .collect()
 }
