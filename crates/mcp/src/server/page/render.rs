@@ -18,8 +18,8 @@ pub(super) enum Notice {
 
 const TABS: [(Tab, &str, &str); 4] = [
     (Tab::Today, "/", "Сегодня"),
-    (Tab::Project, "/?tab=project", "По проекту"),
-    (Tab::Waiting, "/?tab=waiting", "Кто кого ждёт"),
+    (Tab::Project, "/?tab=project", "Проекты"),
+    (Tab::Waiting, "/?tab=waiting", "Люди"),
     (Tab::Settings, "/?tab=settings", "Настройки"),
 ];
 
@@ -63,12 +63,7 @@ pub(super) fn dashboard(tab: Tab, notice: Notice, warning: bool, body: &str) -> 
     let mut nav = String::new();
     let mut heading = "";
     for (item, href, title) in TABS {
-        let current = if tab == item {
-            heading = title;
-            " aria-current=page"
-        } else {
-            ""
-        };
+        let current = if tab == item { heading = title; " aria-current=page" } else { "" };
         let _ = write!(nav, r#"<a href="{href}"{current}>{title}</a>"#);
     }
     let notice = match notice {
@@ -78,15 +73,9 @@ pub(super) fn dashboard(tab: Tab, notice: Notice, warning: bool, body: &str) -> 
         Notice::Undone => "<p role=status>Последнее изменение отменено.</p>",
         Notice::Saved => "<p role=status>Настройки сохранены.</p>",
     };
-    let warning = if warning {
-        "<p role=status>Часть данных недоступна или одно из прошлых изменений не удалось применить. Проверьте личную папку или откройте дела через MCP.</p>"
-    } else {
-        ""
-    };
+    let warning = if warning { "<p role=status>Часть данных недоступна. Откройте дела через MCP.</p>" } else { "" };
     document(&format!(
-        r#"<header><strong>ExManager</strong><form method=post action="/page/sign-out"><button>Выйти</button></form></header>
-<nav aria-label="Виды дел">{nav}</nav><h1>{heading}</h1>{notice}{warning}{body}
-<footer><form method=post action="/page/undo"><button>Отменить последнее изменение</button></form></footer>"#
+        r#"<header><div class="logo"><i></i>ExManager</div><nav aria-label="Разделы">{nav}</nav><a class="gear" href="/?tab=settings" aria-label="Настройки">⚙</a></header><h1>{heading}</h1>{notice}{warning}{body}"#
     ))
 }
 
@@ -112,90 +101,37 @@ pub(super) fn matters(
     offset_min: i32,
     revision: impl Fn(&str) -> Option<String>,
 ) -> String {
+    let visible: Vec<_> = page.0.iter().filter(|row| match tab {
+        Tab::Today => row.matter.state == "open" && row.matter.open_sub_matters == 0,
+        Tab::Project => true,
+        Tab::Waiting => row.matter.state == "open" && (row.promise.is_some() || !row.waits.is_empty()),
+        Tab::Settings => false,
+    }).collect();
     let mut list = String::new();
-    for row in &page.0 {
+    if tab == Tab::Today {
+        let _ = write!(list, "<p class=big>{} дел на вас</p><p class=sub>Сегодня</p>", visible.len());
+    }
+    if tab == Tab::Project { list.push_str("<h2>Проекты</h2>"); }
+    if tab == Tab::Waiting { list.push_str("<h2>Люди</h2>"); }
+    list.push_str("<section class=card>");
+    for (index, row) in visible.iter().enumerate() {
         let matter = &row.matter;
-        let show = match tab {
-            Tab::Today => row.can_start,
-            Tab::Project => true,
-            Tab::Waiting => {
-                matter.state == "open" && (row.promise.is_some() || !row.waits.is_empty())
-            }
-            Tab::Settings => false,
-        };
-        if !show {
-            continue;
-        }
         let title = escape(&matter.title);
-        let depth = if tab == Tab::Project {
-            matter.path.len().min(4)
-        } else {
-            0
-        };
-        let _ = write!(
-            list,
-            r#"<li class="matter depth-{depth}"><div><strong>{title}</strong>"#
-        );
-        if !matter.path.is_empty() {
-            let path = matter
-                .path
-                .iter()
-                .map(|step| escape(&step.title))
-                .collect::<Vec<_>>()
-                .join(" / ");
-            let _ = write!(list, "<p>{path}</p>");
-        }
-        let state = match matter.state {
-            "done" => Some("Дело закрыто."),
-            "dropped" => Some("Дело снято."),
-            _ => None,
-        };
-        if let Some(state) = state {
-            let _ = write!(list, "<p>{state}</p>");
-        }
-        if let Some(at) = matter.due {
-            let _ = write!(list, "<p>Срок: {}.</p>", date(at, offset_min));
-        }
-        if tab == Tab::Waiting {
-            if let Some((needed_by, doer)) = &row.promise {
-                let _ = write!(
-                    list,
-                    "<p>Кто ждёт: {}. Кто делает: {}.</p>",
-                    escape(needed_by),
-                    escape(doer)
-                );
-            }
-            for wait in &row.waits {
-                let _ = write!(list, "<p>{}</p>", escape(wait));
-            }
-            if let Some(link) = &matter.source {
-                list.push_str(&source(link));
-            }
-        }
-        list.push_str("</div>");
-        if tab == Tab::Today
-            && let Some(revision) = revision(&matter.id)
-        {
-            let _ = write!(
-                list,
-                r#"<form method=post action="/page/close"><input type=hidden name=id value="{}">
-<input type=hidden name=revision value="{}"><button aria-label="Закрыть дело: {title}">Закрыть</button></form>"#,
-                escape(&matter.id),
-                escape(&revision)
-            );
-        }
-        list.push_str("</li>");
+        let class = format!("row p{}", index % 3 + 1);
+        let _ = write!(list, r#"<div class="{class}"><form method=post action="/page/close">"#);
+        if tab == Tab::Today && let Some(revision) = revision(&matter.id) {
+            let _ = write!(list, r#"<input type=hidden name=id value="{}"><input type=hidden name=revision value="{}"><button class="ck" aria-label="Закрыть дело: {title}"></button>"#, escape(&matter.id), escape(&revision));
+        } else { list.push_str("<span class=ck aria-hidden=true></span>"); }
+        list.push_str("</form><div><div class=t>"); list.push_str(&title); list.push_str("</div><div class=meta>");
+        if let Some(at) = matter.due { let _ = write!(list, "<span class=due>до {}</span>", date(at, offset_min)); }
+        if let Some((needed_by, _)) = &row.promise { let _ = write!(list, "<span>Ждёт {}</span>", escape(needed_by)); }
+        if tab == Tab::Project && !matter.path.is_empty() { let path = matter.path.iter().map(|step| escape(&step.title)).collect::<Vec<_>>().join(" / "); let _ = write!(list, "<span>{path}</span>"); }
+        for wait in &row.waits { let _ = write!(list, "<span>{}</span>", escape(wait)); }
+        list.push_str("</div></div></div>");
     }
-    if list.is_empty() {
-        let empty = match tab {
-            Tab::Today => "Сейчас нет дел, за которые можно взяться.",
-            Tab::Waiting => "Нет открытых ожиданий.",
-            _ => "Здесь пока нет дел.",
-        };
-        format!("<p class=panel>{empty}</p>")
-    } else {
-        format!("<ul class=panel>{list}</ul>")
-    }
+    list.push_str("</section>");
+    if visible.is_empty() { return format!("<section class=one><p class=card>Здесь пока нет дел.</p></section>"); }
+    format!("<section class=one>{list}</section>")
 }
 
 fn time(minute: u32) -> String {
@@ -228,6 +164,14 @@ mod tests {
     use super::*;
     use crate::book::{Book, NewMatter, add, apply};
     use exmanager_core::people::PersonId;
+
+    #[test]
+    fn today_is_one_column_without_the_old_owes_block() {
+        let html = dashboard(Tab::Today, Notice::None, false, "<p>Сегодня</p>");
+        assert!(html.contains("Люди"));
+        assert!(!html.contains("Кто кого ждёт"));
+        assert!(!html.contains("who owes whom"));
+    }
 
     #[test]
     fn page_escapes_titles_and_links_and_renders_the_actions_without_script() {
