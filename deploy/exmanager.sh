@@ -42,9 +42,10 @@ link() {  # make bin/NAME a symlink to TARGET in one step
     ln -sfn "$2" "$PROJECT/bin/$1.tmp" && mv -T "$PROJECT/bin/$1.tmp" "$PROJECT/bin/$1"
 }
 restart() {
-    systemctl --user restart exmanager-mcp.service
+    systemctl --user restart exmanager-core-mcp.service
     sleep 1
-    systemctl --user is-active --quiet exmanager-mcp.service || die "not running: journalctl --user -u exmanager-mcp"
+    systemctl --user is-active --quiet exmanager-core-mcp.service \
+        || die "not running: journalctl --user -u exmanager-core-mcp"
 }
 
 release() {  # COMMIT: bin/releases/<its first 12 signs>, downloaded and tried unless already there
@@ -81,13 +82,15 @@ install_cmd() {
         [ -n "$old" ] && link previous "$old"
         link current "$new"
     fi
-    for unit in exmanager-mcp.service exmanager-backup.service exmanager-backup.timer; do
+    for unit in exmanager-core-mcp.service exmanager-core-backup.service exmanager-core-backup.timer; do
         [ -e "$HOME/.config/systemd/user/$unit" ] || systemctl --user link "$PROJECT/deploy/$unit"
+        [ "$(readlink -f "$HOME/.config/systemd/user/$unit")" = "$PROJECT/deploy/$unit" ] \
+            || die "another $unit is installed in ~/.config/systemd/user; it was left alone"
     done
     systemctl --user daemon-reload
-    systemctl --user enable exmanager-mcp.service exmanager-backup.timer
+    systemctl --user enable exmanager-core-mcp.service exmanager-core-backup.timer
     restart
-    systemctl --user start exmanager-backup.timer
+    systemctl --user start exmanager-core-backup.timer
     name=${EXMANAGER_ISSUER#https://}
     publish list | grep -q "^https://$name\." || publish "$name" "$EXMANAGER_PORT" --path /signin
     say "running $commit at $EXMANAGER_ISSUER/mcp"
