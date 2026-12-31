@@ -95,6 +95,15 @@ impl OAuth {
 
     /// The caller must pass the link directly to the intended person, not a log.
     pub fn invite(&self, person: &PersonId, seconds: u32) -> io::Result<String> {
+        self.invitation(person, seconds, true)
+    }
+
+    fn invitation(
+        &self,
+        person: &PersonId,
+        seconds: u32,
+        browser_allowed: bool,
+    ) -> io::Result<String> {
         if person.0.trim().is_empty() || person.0.chars().any(char::is_control) || seconds > 86_400
         {
             return Err(io::Error::other(
@@ -104,7 +113,13 @@ impl OAuth {
         let raw = secret()?;
         let now = now();
         store_result(self.0.store.write(now, |tx| {
-            Store::invite(tx, &raw, &person.0, now + i64::from(seconds))
+            Store::invite(
+                tx,
+                &raw,
+                &person.0,
+                now + i64::from(seconds),
+                browser_allowed,
+            )
         }))?;
         Ok(format!("{}/signin#{raw}", self.0.issuer))
     }
@@ -122,7 +137,7 @@ impl OAuth {
 
 impl Callers for OAuth {
     fn invite_self(&self, who: &PersonId) -> Option<String> {
-        self.invite(who, SELF_INVITE_SECONDS).ok()
+        self.invitation(who, SELF_INVITE_SECONDS, false).ok()
     }
 
     fn who(&self, headers: &HeaderMap) -> Option<PersonId> {

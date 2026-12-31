@@ -35,15 +35,17 @@ class FakeUserIO:
         self.cursors = []
         self.reads = []
         self.downloads = []
-        self.rows = [event(UNKNOWN, "unread"), event(ALLOWED, "text/1"),
-                     event(BLOCKED, "blocked"), event(UNKNOWN, "also unread"),
-                     event(ALLOWED, "voice"), event(ALLOWED, "text/1")]
+        self.pages = {
+            "10": [event(UNKNOWN, "unread"), event(UNKNOWN, "also unread")],
+            "11": [event(ALLOWED, "text/1"), event(BLOCKED, "blocked"),
+                   event(ALLOWED, "voice"), event(ALLOWED, "text/1")],
+        }
 
     def poll(self, cursor):
         self.cursors.append(cursor)
-        rows = [] if cursor in (None, "12") else self.rows
+        rows = self.pages.get(cursor, [])
         return {"resultType": "complete", "events": rows, "hasMore": False,
-                "truncated": False, "cursor": "10" if cursor is None else "12"}
+                "truncated": False, "cursor": {None: "10", "10": "11"}.get(cursor, "12")}
 
     def call(self, tool, args):
         mid = args["message_id"]
@@ -100,7 +102,7 @@ class DecisionsTest(unittest.TestCase):
         self.assertFalse(connector.valid_cursor("1e3"))
         self.assertTrue(connector.valid_cursor("1000"))
         page = FakeUserIO().poll("10")
-        self.assertEqual(connector.poll_page(page, "10"), (page["events"], "12", False))
+        self.assertEqual(connector.poll_page(page, "10"), (page["events"], "11", False))
         with self.assertRaises(ValueError):
             connector.poll_page(page | {"truncated": True}, "10")
         with self.assertRaises(ValueError):
@@ -142,11 +144,16 @@ class ConnectorTest(unittest.TestCase):
                 self.assertEqual(run().questions, 0)
                 self.assertFalse(server.requests)
                 self.assertEqual(run().questions, 1)
+                self.assertFalse(fake.reads)
+                self.assertFalse(fake.downloads)
+                self.assertFalse(server.requests)
+                self.assertEqual(run().questions, 0)
                 self.assertEqual(run().questions, 0)
                 state = vault / "chats-userio-cursor.json"
-                state.write_text(json.dumps("10"))  # replay the accepted page after restart
+                state.write_text(json.dumps("10"))  # replay both pages after restart
                 self.assertEqual(run().questions, 0)
-                self.assertEqual(fake.cursors, [None, "10", "12", "10"])
+                self.assertEqual(run().questions, 0)
+                self.assertEqual(fake.cursors, [None, "10", "11", "12", "10", "11"])
                 self.assertEqual(fake.reads, ["text/1", "voice"])
                 self.assertEqual(fake.downloads, ["voice"])
                 self.assertEqual([path for path, _ in server.requests],

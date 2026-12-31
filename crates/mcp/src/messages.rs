@@ -32,7 +32,7 @@ pub struct Message {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chat {
     pub id: String,
-    /// Empty until the person decides.
+    /// Initial category for a discovered chat, then the person’s choice.
     pub category: String,
     /// `None` until the person decides; only `Some(true)` lets a message in.
     pub read: Option<bool>,
@@ -46,7 +46,18 @@ pub struct Chat {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chats {
     pub chats: Vec<Chat>,
+    // This is private chat control history, not MCP's undo_last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undo: Option<ChatUndo>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ChatUndo {
+    id: String,
+    previous: Option<Chat>,
+}
+
+pub(crate) const NEW_CATEGORY: &str = "Новые";
 
 /// What a message from a chat may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,10 +180,7 @@ impl Chats {
                 Gate::Undecided { ask: false }
             }
             None => {
-                self.chats.push(Chat {
-                    id: chat.to_owned(),
-                    ..Chat::default()
-                });
+                self.entry(chat).category = NEW_CATEGORY.to_owned();
                 Gate::Undecided { ask: true }
             }
         }
@@ -183,6 +191,11 @@ impl Chats {
         if category.is_empty() {
             return Err(Refusal::Invalid("a chat needs a category".into()));
         }
+        let known = self.chats.iter().find(|known| known.id == chat);
+        if known.is_some_and(|known| known.read == Some(read) && known.category == category) {
+            return Ok(());
+        }
+        self.remember(chat);
         let entry = self.entry(chat);
         entry.read = Some(read);
         entry.category = category.to_owned();
@@ -194,7 +207,53 @@ impl Chats {
 
     /// Take the chat and its marks out of the list; the next message asks again.
     pub fn forget(&mut self, chat: &str) {
-        self.chats.retain(|known| known.id != chat);
+        if self.chats.iter().any(|known| known.id == chat) {
+            self.remember(chat);
+            self.chats.retain(|known| known.id != chat);
+        }
+    }
+
+    fn remember(&mut self, chat: &str) {
+        let previous = self
+            .chats
+            .iter()
+            .find(|known| known.id == chat)
+            .map(|known| {
+                Chat {
+                    pending: vec![], // Undo never restores discarded content.
+                    taken: known.taken.clone(),
+                    id: known.id.clone(),
+                    category: known.category.clone(),
+                    read: known.read,
+                }
+            });
+        self.undo = Some(ChatUndo {
+            id: chat.to_owned(),
+            previous,
+        });
+    }
+
+    pub(crate) fn undo_control(&mut self) {
+        let Some(undo) = self.undo.take() else { return };
+        if let Some(previous) = undo.previous {
+            let entry = self.entry(&undo.id);
+            entry.read = previous.read;
+            entry.category = previous.category;
+            for mark in previous.taken {
+                if !entry.taken.contains(&mark) {
+                    entry.taken.push(mark);
+                }
+            }
+            if entry.read != Some(true) {
+                entry.pending.clear();
+            }
+        } else {
+            self.chats.retain(|known| known.id != undo.id);
+        }
+    }
+
+    pub(crate) fn can_undo_control(&self) -> bool {
+        self.undo.is_some()
     }
 
     pub fn taken(&self, chat: &str, link: &str) -> bool {
@@ -498,6 +557,24 @@ mod tests {
         assert_eq!(chats.gate("invented-chat"), Gate::Refused);
         assert_eq!(chats.reads("invented-chat"), Some(false));
         assert_eq!(chats.reads("other-chat"), None);
+    }
+
+    #[test]
+    fn undo_control_restores_a_decision_but_not_discarded_content() {
+        let mut chats = Chats::default();
+        let sample = message("invented-chat", LINK);
+        chats.gate(&sample.chat);
+        assert_eq!(chats.chats[0].category, NEW_CATEGORY);
+        assert!(!chats.can_undo_control());
+        chats.decide(&sample.chat, true, "invented").unwrap();
+        assert!(chats.enqueue(&sample));
+        chats.decide(&sample.chat, false, "invented").unwrap();
+        chats.decide(&sample.chat, false, "invented").unwrap();
+        assert!(chats.can_undo_control());
+        chats.undo_control();
+        chats.undo_control();
+        assert_eq!(chats.reads(&sample.chat), Some(true));
+        assert!(chats.pending().next().is_none());
     }
 
     #[test]

@@ -1,12 +1,15 @@
 //! A first-party browser session. Its credential kind is never accepted by MCP.
 
-use super::{OAuth, browser, now, secret, store::Store, store_result, valid_secret};
+use super::{
+    OAuth, browser, now, secret,
+    store::{Store, WEB_KIND},
+    store_result, valid_secret,
+};
 use exmanager_core::people::PersonId;
 use http::{HeaderMap, HeaderValue, header};
 use std::io;
 
 const LIFETIME: i64 = 30 * 24 * 60 * 60;
-const KIND: &str = "web";
 
 fn name(secure: bool) -> &'static str {
     if secure {
@@ -62,7 +65,7 @@ impl OAuth {
         let token = secret()?;
         let now = now();
         store_result(self.0.store.write(now, |tx| {
-            let Some(person) = Store::consume_invitation(tx, invite, now)? else {
+            let Some(person) = Store::consume_invitation(tx, invite, now, true)? else {
                 return Ok(None);
             };
             Store::issue_web(tx, &token, &person, now + LIFETIME)?;
@@ -81,7 +84,7 @@ impl OAuth {
             self.0
                 .store
                 .connection()
-                .and_then(|conn| Store::owner(&conn, key, KIND, now())),
+                .and_then(|conn| Store::owner(&conn, key, WEB_KIND, now())),
         )
         .map(|person| person.map(PersonId))
     }

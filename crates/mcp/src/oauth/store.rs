@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 type Result<T> = rusqlite::Result<T>;
+pub(super) const WEB_KIND: &str = "person-web";
 const ACCESS_SECONDS: i64 = 10 * 60;
 const REFRESH_SECONDS: i64 = 30 * 24 * 60 * 60;
 const CODE_SECONDS: i64 = 90;
@@ -177,26 +178,37 @@ impl Store {
             .transpose()
     }
 
-    pub fn invite(conn: &Connection, key: &str, person: &str, expires: i64) -> Result<()> {
+    pub fn invite(
+        conn: &Connection,
+        key: &str,
+        person: &str,
+        expires: i64,
+        browser_allowed: bool,
+    ) -> Result<()> {
+        let kind = if browser_allowed {
+            "person-invite"
+        } else {
+            "invite"
+        };
         conn.execute(
-            "INSERT INTO credentials (id,kind,owner,client,expires) VALUES (?,'invite',?,'',?)",
-            params![hash(key.as_bytes()), person, expires],
+            "INSERT INTO credentials (id,kind,owner,client,expires) VALUES (?,?,?,'',?)",
+            params![hash(key.as_bytes()), kind, person, expires],
         )?;
         Ok(())
     }
 
     pub fn issue_web(conn: &Connection, key: &str, person: &str, expires: i64) -> Result<()> {
         conn.execute(
-            "INSERT INTO credentials (id,kind,owner,client,expires) VALUES (?,'web',?,'',?)",
-            params![hash(key.as_bytes()), person, expires],
+            "INSERT INTO credentials (id,kind,owner,client,expires) VALUES (?,?,?,'',?)",
+            params![hash(key.as_bytes()), WEB_KIND, person, expires],
         )?;
         Ok(())
     }
 
     pub fn end_web(conn: &Connection, key: &str) -> Result<()> {
         conn.execute(
-            "DELETE FROM credentials WHERE id = ? AND kind = 'web'",
-            [hash(key.as_bytes())],
+            "DELETE FROM credentials WHERE id = ? AND kind = ?",
+            params![hash(key.as_bytes()), WEB_KIND],
         )?;
         Ok(())
     }
@@ -215,9 +227,24 @@ impl Store {
         .optional()
     }
 
-    pub fn consume_invitation(conn: &Connection, key: &str, now: i64) -> Result<Option<String>> {
-        conn.query_row("DELETE FROM credentials WHERE id = ? AND kind = 'invite' AND expires > ? RETURNING owner",
+    pub fn invitation_owner(conn: &Connection, key: &str, now: i64) -> Result<Option<String>> {
+        conn.query_row("SELECT owner FROM credentials WHERE id = ? AND kind IN ('person-invite','invite') AND expires > ?",
             params![hash(key.as_bytes()), now], |r| r.get(0)).optional()
+    }
+
+    pub fn consume_invitation(
+        conn: &Connection,
+        key: &str,
+        now: i64,
+        for_browser: bool,
+    ) -> Result<Option<String>> {
+        conn.query_row(
+            "DELETE FROM credentials WHERE id = ? AND expires > ?
+             AND (kind = 'person-invite' OR (kind = 'invite' AND NOT ?)) RETURNING owner",
+            params![hash(key.as_bytes()), now, for_browser],
+            |r| r.get(0),
+        )
+        .optional()
     }
 }
 
