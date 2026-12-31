@@ -3,7 +3,11 @@
 
 use axum::{Router, body::Bytes, http::StatusCode, routing::post};
 use exmanager_core::people::PersonId;
-use exmanager_mcp::{callers::Callers, files::Files, server::mcp_router};
+use exmanager_mcp::{
+    callers::Callers,
+    files::Files,
+    server::{allowed_hosts, mcp_router},
+};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -186,6 +190,7 @@ async fn only_an_allowed_chat_reaches_the_model_and_a_promise_becomes_one_find()
         http::HeaderValue::from_static("Bearer"),
         stop.child_token(),
         || 0,
+        allowed_hosts("http://127.0.0.1"),
     )
     .merge(Router::new().route("/chat/completions", post(handler)));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
