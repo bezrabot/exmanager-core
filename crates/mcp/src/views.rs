@@ -6,7 +6,9 @@ mod wait_cycles;
 
 use crate::book::{Book, Find, Holding, Refusal, find_visible, holding, waiting_finds};
 use exmanager_core::Millis;
-use exmanager_core::matters::{Matter, MatterId, Party, State, Wait, may_see};
+use exmanager_core::matters::{
+    HerderWork, Matter, MatterId, Party, State, Wait, WorkState, may_see,
+};
 use exmanager_core::people::{GroupId, PersonId};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -36,6 +38,8 @@ pub struct MatterView {
     pub shared_with: Vec<String>,
     pub due: Option<i64>,
     pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub herder: Option<HerderWork>,
 }
 
 pub fn party(party: &Party) -> String {
@@ -107,6 +111,10 @@ fn wait(book: &Book, caller: &PersonId, wait: &Wait) -> Option<String> {
 
 fn startable(book: &Book, caller: &PersonId, matter: &Matter, now: Millis) -> bool {
     matter.state == State::Open
+        && matter
+            .herder
+            .as_ref()
+            .is_none_or(|work| work.state == WorkState::Cancelled)
         && !matter.waits_for.iter().any(|wait| match wait {
             Wait::Matter(id) => {
                 find_visible(book, caller, &id.0).is_ok_and(|target| target.state == State::Open)
@@ -149,6 +157,7 @@ pub fn view(book: &Book, caller: &PersonId, matter: &Matter, now: Millis) -> Mat
         shared_with: matter.viewers.iter().map(|p| p.0.clone()).collect(),
         due: matter.due,
         source: matter.source.clone(),
+        herder: matter.herder.clone().filter(|_| &matter.watcher == caller),
     }
 }
 

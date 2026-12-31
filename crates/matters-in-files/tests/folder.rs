@@ -15,6 +15,7 @@ fn case_matter() -> Matter {
         due: None,
         source: None,
         state: State::Open,
+        herder: None,
         waits_for: vec![],
     }
 }

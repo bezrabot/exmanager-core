@@ -24,6 +24,7 @@ fn matter(id: &str, due: Option<Millis>) -> Matter {
         due,
         source: None,
         state: State::Open,
+        herder: None,
     }
 }
 
