@@ -160,10 +160,11 @@ pub fn list(book: &Book, caller: &PersonId, filter: &Filter) -> Result<Vec<Matte
         .filter(|m| within.is_none() || m.within == within)
         .filter(|m| filter.all_states || m.state == State::Open)
         .filter(|m| {
-            filter
-                .held
-                .as_ref()
-                .is_none_or(|held| holding(m, caller) == *held)
+            filter.held.as_ref().is_none_or(|held| match held {
+                // `free` also shows what the caller holds: nobody else holds it.
+                Holding::Mine => holding(m, caller) == Holding::Mine,
+                Holding::Free => holding(m, caller) != Holding::Theirs(_),
+            })
         })
         .map(|m| view(book, caller, m))
         .collect())

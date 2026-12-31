@@ -99,12 +99,16 @@ fn a_viewer_takes_a_free_matter_and_release_gives_it_back() {
     let held = &edit.matters[0].1;
     assert_eq!(held.doer, Party::Person(boris.clone()));
     assert_eq!(held.watcher, anna);
+
+    let mut now = book.clone();
+    apply(&mut now, &edit);
+    // Holding it again changes nothing, and Anna is refused naming the holder.
     assert_eq!(
-        take(&book, &boris, "shared", Take::Hold),
+        take(&now, &boris, "shared", Take::Hold),
         Ok(Edit::default())
     );
     assert_eq!(
-        take(&book, &anna, "shared", Take::Hold)
+        take(&now, &anna, "shared", Take::Hold)
             .unwrap_err()
             .to_string(),
         "boris holds this matter"
@@ -114,8 +118,6 @@ fn a_viewer_takes_a_free_matter_and_release_gives_it_back() {
         Err(Refusal::NotFound("a-top".into()))
     );
 
-    let mut now = book.clone();
-    apply(&mut now, &edit);
     assert_eq!(
         undo(&now, &edit).unwrap().matters[0].1,
         book.matters[3].clone()
