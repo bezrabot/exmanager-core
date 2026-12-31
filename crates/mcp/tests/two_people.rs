@@ -563,10 +563,8 @@ async fn an_unknown_token_gets_nothing() {
 mod memory;
 #[path = "two_people/restart.rs"]
 mod restart;
-<<<<<<< HEAD
 #[path = "two_people/take.rs"]
 mod take;
-=======
 
 #[path = "two_people/waits.rs"]
 mod waits;
