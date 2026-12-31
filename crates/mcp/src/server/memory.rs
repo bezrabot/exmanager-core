@@ -5,9 +5,9 @@ use crate::book::Refusal;
 use crate::files::Files;
 use crate::views::{self, MatterView};
 use exmanager_core::Millis;
-use rmcp::{model::CallToolResult, ErrorData};
+use rmcp::{ErrorData, model::CallToolResult};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]

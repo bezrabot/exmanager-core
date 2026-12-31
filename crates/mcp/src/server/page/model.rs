@@ -1,10 +1,10 @@
 //! Work only with matters already visible to the caller.
 
-use crate::book::{find_visible, Book, Refusal};
+use crate::book::{Book, Refusal, find_visible};
 use crate::views::{self, Filter, MatterView};
+use exmanager_core::Millis;
 use exmanager_core::matters::{Party, State, Wait};
 use exmanager_core::people::PersonId;
-use exmanager_core::Millis;
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -133,7 +133,7 @@ pub(super) fn date(at: Millis, offset_min: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::book::{add, apply, NewMatter};
+    use crate::book::{NewMatter, add, apply};
 
     #[test]
     fn today_only_offers_ready_steps_and_private_links_are_absent() {

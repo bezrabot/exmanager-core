@@ -1,5 +1,5 @@
 use super::*;
-use crate::book::{add, apply, change, Book, Change, NewMatter};
+use crate::book::{Book, Change, NewMatter, add, apply, change};
 use exmanager_core::matters::{Party, State, Wait};
 use exmanager_core::people::PersonId;
 

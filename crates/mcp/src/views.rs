@@ -4,10 +4,10 @@
 
 mod wait_cycles;
 
-use crate::book::{find_visible, holding, waiting_finds, Book, Find, Holding, Refusal};
-use exmanager_core::matters::{may_see, Matter, MatterId, Party, State, Wait};
-use exmanager_core::people::{GroupId, PersonId};
+use crate::book::{Book, Find, Holding, Refusal, find_visible, holding, waiting_finds};
 use exmanager_core::Millis;
+use exmanager_core::matters::{Matter, MatterId, Party, State, Wait, may_see};
+use exmanager_core::people::{GroupId, PersonId};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -192,6 +192,8 @@ pub fn list(
                 // `free` also shows what the caller holds: nobody else holds it.
                 Holding::Mine => holding(m, caller) == Holding::Mine,
                 Holding::Free => !matches!(holding(m, caller), Holding::Theirs(_)),
+                // `theirs` is never parsed from a request; nothing to show.
+                Holding::Theirs(_) => false,
             })
         })
         .map(|m| view(book, caller, m, now))
