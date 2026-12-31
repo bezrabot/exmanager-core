@@ -1,5 +1,6 @@
 //! HTTP adapter for the first-party page. The caller comes solely from OAuth.
 
+mod chats;
 mod model;
 mod render;
 mod views;
@@ -35,6 +36,7 @@ pub(super) fn routes(files: Files, oauth: OAuth, now: fn() -> Millis) -> Router 
         .route("/page/close", post(close))
         .route("/page/undo", post(undo))
         .route("/page/settings", post(settings))
+        .route("/page/chats", post(chats::edit))
         .layer(DefaultBodyLimit::max(16_384))
         .layer(axum::middleware::from_fn_with_state(web.clone(), boundary))
         .with_state(web)
@@ -142,6 +144,16 @@ async fn index(
                 preferences.as_ref().map_or(0, |p| p.offset_min),
                 |id| opened.revision(id).ok(),
             )
+        };
+        let chat_controls = opened.chats();
+        let body = if selection.tab == Tab::Settings {
+            body + &chats::manage(chat_controls.as_ref().ok())
+        } else {
+            // The chat list is not part of the MCP matter feed or any model input.
+            chat_controls
+                .as_ref()
+                .map_or_else(|_| String::new(), chats::questions)
+                + &body
         };
         opened.report_set_aside();
         Html(render::dashboard(
