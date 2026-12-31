@@ -5,7 +5,7 @@
 #   install [COMMIT]   download the release GitHub Actions built for COMMIT (default: the
 #                      newest on main), switch to it, restart, open the public name once
 #   rollback           switch back to the release before the current one and restart
-#   backup             copy the data folder to var/backups; the timer does this daily
+#   backup             copy data and a SQLite-consistent auth snapshot to var/backups
 #   invite PERSON-ID   print the person's invitation link and prepare their private folder
 #   revoke PERSON-ID   end the person's access at once
 #   check [SSH-HOST]   an invented person signs in through the public name, adds a matter,
@@ -106,14 +106,37 @@ rollback_cmd() {
     say "running $old again; one more rollback returns to $cur"
 }
 
-backup_cmd() {
+backup_cmd() (
+    umask 077
     root=$PROJECT/var/backups/exmanager
     install -d -m 700 "$root"
+    exec 9>"$root/.lock"
+    flock 9
     today=$root/$(date +%F)
-    rm -rf "$today"
-    cp -a "$STATE/data" "$today"
-    for old in $(ls "$root" | sort | head -n -7); do rm -rf "$root/$old"; done
-}
+    if [ ! -f "$today/auth.sqlite3" ]; then
+        stage=$(mktemp -d "$root/.stage.XXXXXX")
+        trap 'rm -rf "$stage"' EXIT
+        if [ ! -d "$today" ]; then
+            cp -a "$STATE/data/." "$stage/"
+            chmod 700 "$stage"
+        fi
+        # The read-only source must exist; SQLite copies a consistent view of
+        # the live database, including committed changes in the WAL.
+        (cd "$stage" && sqlite3 -readonly "$AUTH/oauth.sqlite3" \
+            ".timeout 10000" ".backup auth.sqlite3")
+        chmod 600 "$stage/auth.sqlite3"
+        if [ -d "$today" ]; then
+            # Upgrade a legacy data-only snapshot without touching its data.
+            mv -T "$stage/auth.sqlite3" "$today/auth.sqlite3"
+        else
+            mv -T "$stage" "$today"
+        fi
+    fi
+    for old in $(find "$root" -mindepth 1 -maxdepth 1 -type d \
+        -name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' -printf '%f\n' | sort | head -n -7); do
+        rm -rf "$root/$old"
+    done
+)
 
 invite_cmd() {
     settings
