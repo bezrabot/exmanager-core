@@ -2,7 +2,8 @@
 
 The inner loop is opt-in for each person. A systemd user timer starts a
 separate, one-pass FastAgent process on enable, then about every three
-hours. The process uses only the signed-in person's MCP tools. Dot, Claude
+hours, and checks at 07:00 Moscow time. The process reads only the
+signed-in person's ExManager MCP tools. Dot, Claude
 and other agents can stay connected without any subscription or special
 coordination service.
 
@@ -12,9 +13,9 @@ in-app inbox, using the same occasion records as outer agents. Delivery
 is the durable record itself, not a second write. An MCP client reads
 `reminder_inbox` and can acknowledge a reminder using `occasion` with
 `action: answered`. This hides it from the inbox, without allowing a repeat.
-Quiet hours and daily limits still apply. The worker does not send anything
-to Telegram, mail or counterparties. A connector for external delivery
-requires a separate setup and consent.
+Quiet hours and daily limits still apply. The reminder inbox and chat review never send to a counterparty. The
+optional [morning delivery](#morning-delivery-through-userio) uses a separate
+private configuration and sends only to the person's own Telegram chat.
 
 Next, the worker takes batches from `review_chat_messages`. An approved
 connection queues incoming messages with the existing `message-intake`
@@ -35,7 +36,7 @@ These steps use a release that includes `inner-loop.py` and a dedicated
 FastAgent MCP 0.11.10 environment. Create it with Python 3.12 or later:
 
 ```sh
-LOOP_VENV="$HOME/.local/share/exmanager-core/inner-loop-venv"
+LOOP_VENV="$HOME/.local/share/exmanager-core/inner-loop-venv-0.11.10"
 python3.12 -m venv "$LOOP_VENV"
 "$LOOP_VENV/bin/python" -m pip install 'fast-agent-mcp==0.11.10'
 ```
@@ -68,22 +69,28 @@ their approved chat messages.
    the OAuth session is persisted by FastAgent's keyring and available to
    the systemd user service. The loop needs no other person's access.
 
-2. Set up [the model gateway](#token-usage-and-limits), including the loop’s
-   private `gateway.key`.
+2. To review chats, set up [the model gateway](#token-usage-and-limits)
+   and the private \`gateway.key\`. Without it the loop still handles
+   reminders and mornings; it leaves queued chats untouched.
 
-3. Link the templates once from the installed checkout, then enable only
-   the intended instance:
+3. After sign-in, opt in only the intended home:
 
-   ```sh
-   systemctl --user link "$PWD/deploy/exmanager-core-inner-loop@.service" \
-                         "$PWD/deploy/exmanager-core-inner-loop@.timer"
-   systemctl --user daemon-reload
-   systemctl --user enable --now exmanager-core-inner-loop@INVENTED-ID.timer
-   ```
+   \`\`\`sh
+   touch "$LOOP_HOME/enabled"
+   sh deploy/exmanager.sh install
+   \`\`\`
+
+   The deploy script installs the unit templates that come with the chosen
+   release, and enables only opted-in instances. It stops passes before
+   switching releases. Rolling back installs the matching units, or takes
+   them down for a release that did not ship them. The homes, authorizations,
+   morning receipts, and model usage are not removed.
 
    For an immediate pass use
-   `systemctl --user start exmanager-core-inner-loop@INVENTED-ID.service`.
-   The journal reports counts without message contents.
+   \`systemctl --user start exmanager-core-inner-loop@INVENTED-ID.service\`.
+   The journal reports counts without message contents. For a different
+   time zone, set the instance timer's \`OnCalendar\` to a time within its
+   local morning window with a systemd user drop-in.
 
 ## Token usage and limits
 
@@ -176,11 +183,43 @@ disable the preview, remove `morning-test.json`; the normal loop still
 runs. Remove or move the private inbox to undo the preview files.
 Do not enable it for real accounts or connect this inbox to a real chat.
 
+## Morning delivery through UserIO
+
+Use an isolated test chat with invented text before enabling the owner's
+connection. Real delivery is a separate, explicit opt-in after the owner
+agrees. Keep the token and config in private mode-0600 files outside the
+repository. Use the existing UserIO bearer, scoped to the intended direct
+Telegram chat where possible. Example \`morning-delivery.json\` in the
+private loop home:
+
+\`\`\`json
+{
+  "person": "invented-owner",
+  "timezone": "Europe/Moscow",
+  "endpoint": "https://userio.example",
+  "token_file": "/private/userio-token",
+  "account_ref": "telegram:123",
+  "conversation_id": "conv_invented_owner"
+}
+\`\`\`
+
+The worker checks the signed-in person and the configured direct Telegram
+chat and account. It prepares the exact text with a date-stable request
+ID, then confirms only that draft. The private
+\`morning-inbox/YYYY-MM-DD.json\` records the claim before sending and the
+receipt state after it. If interrupted after claiming, the next pass reads
+the original draft and never sends it again. If it is not confirmed, inspect
+the original draft and reconcile delivery in UserIO before taking further
+action; do not delete the claim or create a replacement to get around an
+uncertain send. Move \`morning-delivery.json\` out of the home to stop Telegram
+delivery without stopping the private reminder inbox.
+
 ## Disable or replace
 
-For external-agent-only mode, stop both the schedule and any active pass:
+For external-agent-only mode, remove the opt-in and stop both the schedule and any active pass:
 
 ```sh
+rm "$LOOP_HOME/enabled"
 systemctl --user disable --now exmanager-core-inner-loop@INVENTED-ID.timer
 systemctl --user stop exmanager-core-inner-loop@INVENTED-ID.service
 ```

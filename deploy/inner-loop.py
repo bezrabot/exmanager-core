@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from zoneinfo import ZoneInfo
 
 from model_gateway import Gateway, GatewayStop
+from morning_delivery import morning_window, post_morning
 
 INSTRUCTION = (
     "Find concrete commitments made by the author in one chat message. "
@@ -35,8 +35,7 @@ def promises(reply):
 def preview_time(policy, now):
     if not re.fullmatch(r"invented-[a-z0-9][a-z0-9-]*", policy["person"]):
         raise ValueError("the morning preview is only for invented people")
-    local = now.astimezone(ZoneInfo(policy["timezone"]))
-    return local if 6 <= local.hour < 10 else None
+    return morning_window(policy, now)
 
 
 def morning_message(matters, person, now, previous):
@@ -163,8 +162,10 @@ async def call(client, name, args):
 
 async def run(home, gateway, mode):
     from fast_agent import FastAgent
-    from fast_agent.mcp.gen_client import gen_client
+    from fast_agent.mcp.oauth_client import suppress_interactive_oauth
 
+    key_file = home / "gateway.key"
+    review_enabled = mode == "run" and key_file.is_file() and (gateway / "settings.json").is_file()
     fast = FastAgent(
         "ExManager inner loop",
         home=home,
@@ -177,9 +178,17 @@ async def run(home, gateway, mode):
 
     @fast.agent(
         name="reviewer", instruction=INSTRUCTION, use_history=False, skills=False,
+        model=None if review_enabled else "passthrough",
     )
     async def reviewer():
         pass
+
+    with suppress_interactive_oauth():
+        return await run_signed_in(fast, home, gateway, mode, key_file if review_enabled else None)
+
+
+async def run_signed_in(fast, home, gateway, mode, key_file):
+    from fast_agent.mcp.gen_client import gen_client
 
     async with fast.run() as app:
         registry = fast.context.server_registry
@@ -189,9 +198,10 @@ async def run(home, gateway, mode):
         async with gen_client("exmanager", registry) as client:
             if mode != "run":
                 view = await call(client, "list_matters", {"all_states": True})
-                print(json.dumps(gateway.report(
-                    view["person"], view["matters"], administrator=mode == "admin",
-                ), ensure_ascii=False))
+                with Gateway(gateway) as model_gateway:
+                    print(json.dumps(model_gateway.report(
+                        view["person"], view["matters"], administrator=mode == "admin",
+                    ), ensure_ascii=False))
                 return True
             response = await call(client, "what_to_say_now", {
                 "agent": "exmanager-inner-loop", "post_to_inbox": True,
@@ -205,8 +215,17 @@ async def run(home, gateway, mode):
             except Exception:
                 morning_ok = False
                 print("Test morning message failed; check the private test settings.", file=sys.stderr)
-            key = (home / "gateway.key").read_text().strip()
-            review_ok = await review(client, app["reviewer"], gateway, key)
+            try:
+                if await post_morning(partial(call, client), home, datetime.now(timezone.utc), morning_message):
+                    print("Confirmed one morning message through UserIO.", flush=True)
+            except Exception:
+                morning_ok = False
+                print("UserIO morning delivery needs attention; check the private settings and receipt.", file=sys.stderr)
+            if key_file is None:
+                print("No model gateway configured for this loop; pending chats stay queued.", flush=True)
+                return morning_ok
+            with Gateway(gateway) as model_gateway:
+                review_ok = await review(client, app["reviewer"], model_gateway, key_file.read_text().strip())
             return morning_ok and review_ok
 
 
@@ -254,6 +273,8 @@ def main():
     if args.home is None and not (args.resolve or args.unconfirmed):
         parser.error("a FastAgent home is required for the loop or a report")
     try:
+        if not (args.resolve or args.unconfirmed):
+            return 0 if asyncio.run(run(args.home.resolve(), args.gateway.resolve(), args.report or "run")) else 1
         with Gateway(args.gateway.resolve()) as gateway:
             if args.unconfirmed:
                 print(json.dumps(gateway.unconfirmed()))
@@ -265,7 +286,6 @@ def main():
                 gateway.resolve(run_id, count)
                 print(json.dumps({"id": run_id, "tokens": count}))
                 return 0
-            return 0 if asyncio.run(run(args.home.resolve(), gateway, args.report or "run")) else 1
     except GatewayStop as error:
         print(error, file=sys.stderr)
         return 1
