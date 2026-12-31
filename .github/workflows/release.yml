@@ -22,6 +22,11 @@ jobs:
     timeout-minutes: 20
     env:
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      # Cargo also fetches agent-herder's public OpenChamber submodule.
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://github.com/megamen32/openchamber.git.insteadOf
+      GIT_CONFIG_VALUE_0: git@github.com:megamen32/openchamber.git
     steps:
       - uses: actions/checkout@v4
         with:
