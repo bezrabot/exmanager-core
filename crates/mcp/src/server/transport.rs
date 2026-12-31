@@ -28,7 +28,14 @@ async fn gate(
         .flatten();
     match person {
         Some(person) => {
-            request.headers_mut().remove(http::header::AUTHORIZATION);
+            let mut credential = http::HeaderMap::new();
+            if let Some(mut token) = request.headers_mut().remove(http::header::AUTHORIZATION) {
+                token.set_sensitive(true);
+                credential.insert(http::header::AUTHORIZATION, token);
+            }
+            request
+                .extensions_mut()
+                .insert(super::events::Credential(credential));
             request.headers_mut().remove(http::header::COOKIE);
             request.extensions_mut().insert(Caller(person));
             next.run(request).await
@@ -100,7 +107,11 @@ pub fn mcp_router(
     now: fn() -> Millis,
     hosts: Vec<String>,
 ) -> axum::Router {
-    let server = ExManager::new(files, now).with_callers(callers.clone());
+    let mut server = ExManager::new(files, now).with_callers(callers.clone());
+    server.events = super::events::Events::new(
+        stop.child_token(),
+        std::env::var("EXMANAGER_WEBHOOK_HOSTS").unwrap_or_default(),
+    );
     let config = StreamableHttpServerConfig::default()
         .with_allowed_hosts(hosts)
         .with_legacy_session_mode(false)

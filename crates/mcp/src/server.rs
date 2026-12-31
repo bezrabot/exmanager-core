@@ -17,10 +17,12 @@ use rmcp::model::{
     PaginatedRequestParams, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{RequestContext, RoleServer};
-use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
+use rmcp::{ErrorData, ServerHandler, tool, tool_router};
 use std::sync::Arc;
 
 mod args;
+mod events;
+mod modern;
 mod transport;
 
 use args::*;
@@ -36,6 +38,8 @@ pub struct ExManager {
     tool_router: ToolRouter<Self>,
     callers: Option<Arc<dyn Callers>>,
     now: fn() -> Millis,
+    events: events::Events,
+    modern: modern::Modern,
 }
 
 fn new_id() -> String {
@@ -57,6 +61,8 @@ impl ExManager {
             tool_router: Self::tool_router(),
             callers: None,
             now,
+            events: events::Events::new(tokio_util::sync::CancellationToken::new(), String::new()),
+            modern: modern::Modern::default(),
         }
     }
 
@@ -389,8 +395,47 @@ impl ExManager {
     }
 }
 
-#[tool_handler(router = self.tool_router)]
 impl ServerHandler for ExManager {
+    fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
+        self.tool_router.get(name).cloned()
+    }
+
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        self.dispatch(request, context).await
+    }
+
+    async fn get_task(
+        &self,
+        request: rmcp::model::GetTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::GetTaskResult, ErrorData> {
+        self.task_result(&context, &request.task_id).await
+    }
+
+    async fn cancel_task(
+        &self,
+        request: rmcp::model::CancelTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        self.task_authority(&context, &request.task_id)?;
+        self.modern.tasks.cancel_task(&request.task_id)
+    }
+
+    async fn update_task(
+        &self,
+        request: rmcp::model::UpdateTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        self.task_authority(&context, &request.task_id)?;
+        self.modern
+            .tasks
+            .update_task(&request.task_id, request.input_responses)
+    }
+
     async fn list_tools(
         &self,
         request: Option<PaginatedRequestParams>,
@@ -420,8 +465,20 @@ impl ServerHandler for ExManager {
         })
     }
 
+    async fn on_custom_request(
+        &self,
+        request: rmcp::model::CustomRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CustomResult, ErrorData> {
+        self.events_request(request, context).await
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let mut capabilities = ServerCapabilities::builder().enable_tools().build();
+        let extensions = capabilities.extensions.get_or_insert_with(Default::default);
+        extensions.insert(events::EXTENSION.into(), Default::default());
+        extensions.insert(rmcp::model::TASKS_EXTENSION_ID.into(), Default::default());
+        ServerConfig::new(capabilities)
             .with_server_info(Implementation::new("exmanager", env!("CARGO_PKG_VERSION")))
             .with_instructions(
                 "ExManager keeps the person's matters: who does what for whom and by when. \
