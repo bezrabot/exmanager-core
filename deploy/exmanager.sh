@@ -130,10 +130,15 @@ check_cmd() {
     settings
     host=${1:-}
     client() {  # the public client, here or through ssh on another machine
-        if [ -n "$host" ]; then ssh "$host" sh -s -- "$@" < "$PROJECT/deploy/signin.sh"
-        else sh "$PROJECT/deploy/signin.sh" "$@"; fi
+        if [ -z "$host" ]; then sh "$PROJECT/deploy/signin.sh" "$@"; return; fi
+        # ssh hands the remote shell one string, so every argument is quoted for it
+        quoted=
+        for arg in "$@"; do quoted="$quoted '$(printf %s "$arg" | sed "s/'/'\\\\''/g")'"; done
+        ssh "$host" "sh -s --$quoted" < "$PROJECT/deploy/signin.sh"
     }
     person=check-$(date +%s)
+    # a failed check leaves no invited person behind
+    trap 'revoke_cmd "$person" 2> /dev/null || true; rm -rf "$STATE/data/private/$person"' EXIT
     title="Sign-in check $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     token=$(client add "$EXMANAGER_ISSUER" "$(invite_cmd "$person")" "$title")
     restart
