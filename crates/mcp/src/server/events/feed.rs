@@ -191,6 +191,7 @@ mod tests {
             due: Some(DAY),
             source: None,
             state: State::Open,
+            herder: None,
         };
         let collect = |matter, now| {
             snapshot(
