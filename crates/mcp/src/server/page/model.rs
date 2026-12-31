@@ -53,6 +53,7 @@ impl Page {
                 all_states: true,
                 within: None,
             },
+            now,
         )?;
         let mut rows = Vec::new();
         for matter in views {

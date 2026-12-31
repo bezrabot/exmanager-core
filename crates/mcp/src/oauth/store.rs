@@ -22,6 +22,12 @@ const CODE_SECONDS: i64 = 90;
 /// two windows of one client are not an attack.
 const REFRESH_GRACE_SECONDS: i64 = 60;
 const IDLE_CLIENT_SECONDS: i64 = 24 * 60 * 60;
+pub(super) const REGISTRATION_WINDOW_SECONDS: i64 = 60;
+const REGISTRATION_LIMIT: i64 = 20;
+
+fn admits_registration(recent_pending: i64) -> bool {
+    recent_pending < REGISTRATION_LIMIT
+}
 
 /// Whether a repeat of a refresh token spent at `spent_at` is still forgiven.
 fn within_grace(spent_at: i64, now: i64) -> bool {
@@ -83,6 +89,10 @@ impl Store {
             add_column(tx, "credentials", "spent_at INTEGER NOT NULL DEFAULT 0")?;
             add_column(tx, "clients", "created INTEGER NOT NULL DEFAULT 0")?;
             add_column(tx, "clients", "granted INTEGER NOT NULL DEFAULT 1")?;
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS by_pending_client_age
+                 ON clients(created) WHERE granted = 0;",
+            )?;
             let saved = tx
                 .query_row("SELECT issuer FROM settings", [], |row| {
                     row.get::<_, String>(0)
@@ -118,6 +128,26 @@ impl Store {
         let answer = run(&tx)?;
         tx.commit()?;
         Ok(answer)
+    }
+
+    pub fn register_pending(
+        tx: &Transaction<'_>,
+        id: &str,
+        client: &ClientRecord,
+        now: i64,
+    ) -> Result<bool> {
+        // Count and insert under the same immediate transaction. No reliance
+        // on forwarded addresses or an in-memory counter reset by a restart.
+        let recent = tx.query_row(
+            "SELECT count(*) FROM clients WHERE granted = 0 AND created > ?",
+            [now - REGISTRATION_WINDOW_SECONDS],
+            |row| row.get(0),
+        )?;
+        if !admits_registration(recent) {
+            return Ok(false);
+        }
+        Self::register(tx, id, client, now, false)?;
+        Ok(true)
     }
 
     pub fn register(

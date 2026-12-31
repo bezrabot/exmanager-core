@@ -26,6 +26,10 @@ Three: **person**, **group**, **matter**. The rest follows from links.
 
 Two links between matters: *within* (one matter above, any depth) and *waits for* (many matters, a date, or somebody's answer). A circle is shown to the person with the question which link to remove; other work goes on.
 
+Over MCP, `add_matter` and `change_matter` accept `waits_for`, an array such as `[{"kind":"matter","value":"matter-id"},{"kind":"until","value":1798632000000},{"kind":"answer_from","value":"person-id"}]`. The date is in UTC milliseconds. Changing the array replaces it; omit it to keep the waits, or pass `[]` to remove them. Use `undo_last` to take back the change. Remove an answer wait when the answer comes.
+
+Matter results show `startable`: an open matter can start if it has no visible open prerequisite, future date or pending answer. Missing and hidden matter links do not block from the caller's point of view. A visible wait cycle stays in the record and is shown as a chain with a question about which link to remove.
+
 - Any matter can be split at any time, a subtree can move or become a project; sources and history stay.
 - Today shows only steps that can be done now, each with its path.
 - No percentages: show what is left, what holds it and for how many days nothing moved.
@@ -41,9 +45,9 @@ The lead is chosen per occasion (a matter and a reason to write), not per person
 
 1. An agent claims the occasion, then writes. Another one sees who wrote, what, and the answer. It may add something new.
 2. A claim without a message is free again after five minutes, and the inner loop takes it.
-3. Due dates are always the inner loop's job, so reminders don't depend on somebody's subscription.
+3. With the inner loop enabled, due reminders go to the person's private MCP inbox without a subscription. In outer-agent-only mode the same occasions are available to outer agents.
 4. One shared Telegram chat, signed messages; a reply goes to its author; quiet hours and the daily number are common.
-5. New matters are found by a shared "read up to here" mark per chat: the inner loop passes every three hours, and an outer agent may do it earlier on an event.
+5. New matters are found using shared taken-message links per approved chat. The inner loop reviews pending messages about every three hours; an outer agent can review them sooner.
 6. A find keeps its message, duplicates merge, the person is asked once, a refusal counts for all agents.
 7. An agent that can't subscribe is told in an ordinary answer: "3 finds, ask the person".
 
@@ -59,7 +63,7 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 - Works alone. UserIO adds messengers, mail and calls; BezHands adds the person's own machine; agent-herder takes work for agents, and the matter keeps a link to it.
 - Outward it goes only through the connections of the person it works for.
 - Telegram voice goes unchanged (OGG/Opus) only to the privately configured OpenAI-compatible transcription server; on failure, tell the sender and keep the recording for another try instead of creating an empty matter.
-- Inner loop: FastAgent as a separate process, on a cheap model by default.
+- *Built*: the [optional inner loop](inner-loop.md) is a separate FastAgent process. It posts own due reminders through MCP and reviews approved, queued chat messages on a cheap model. It has no direct data or delivery access.
 
 ## Memory and privacy
 

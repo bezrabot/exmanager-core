@@ -590,6 +590,30 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         json_body(authenticate(&form).send().await.unwrap(), StatusCode::OK).await;
     }
 
+    // New unauthenticated clients cannot grow the store without a bound.
+    for _ in 0..20 {
+        assert_eq!(
+            register(CALLBACK).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+    }
+    let limited = register(CALLBACK).await.unwrap();
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.headers()["retry-after"], "60");
+
+    // Age just the pending clients rather than sleeping for a real minute.
+    rusqlite::Connection::open(auth_dir.join("oauth.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE clients SET created = created - 60 WHERE granted = 0",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        register(CALLBACK).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+
     stop.cancel();
     server.await.unwrap().unwrap();
 }

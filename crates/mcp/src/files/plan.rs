@@ -191,6 +191,7 @@ mod tests {
             text: "invented transcription".into(),
             source: "https://voice.invalid/a".into(),
             found_at: 42,
+            meeting: None,
             answer: None,
         };
         let edit = Edit {

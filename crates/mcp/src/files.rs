@@ -29,7 +29,7 @@ pub struct Files {
 
 pub(crate) struct Opened<'a> {
     files: &'a Files,
-    person: &'a PersonId,
+    pub(crate) person: &'a PersonId,
     _lock: File,
     pub book: Book,
     pub warnings: Vec<String>,

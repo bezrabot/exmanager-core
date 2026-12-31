@@ -46,6 +46,7 @@ fn find(key: &str, person: &str, text: &str, at: i64) -> Find {
         text: text.into(),
         source: format!("{key}-chat"),
         found_at: at,
+        meeting: None,
         answer: None,
     }
 }
@@ -283,7 +284,7 @@ async fn work(url: &str, who: &str, protocol: Protocol, first: bool) -> Vec<Stri
     let mut c = Client::connect(url, token, protocol).await;
     let (_, tools) = c.post("tools/list", None, json!({})).await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 15);
     assert!(tools.iter().any(|tool| tool["name"] == "reminder_settings"));
     assert!(tools.iter().any(|tool| tool["name"] == "occasion"));
 
@@ -559,3 +560,6 @@ async fn an_unknown_token_gets_nothing() {
 
 #[path = "two_people/restart.rs"]
 mod restart;
+
+#[path = "two_people/waits.rs"]
+mod waits;

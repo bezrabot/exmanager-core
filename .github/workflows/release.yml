@@ -34,7 +34,8 @@ jobs:
         run: |
           name="exmanager-mcp-${SHA::12}-$(rustc -vV | sed -n 's/^host: //p')"
           strip target/release/exmanager-mcp
-          tar czf "$name.tar.gz" -C target/release exmanager-mcp
+          cp deploy/inner-loop.py target/release/inner-loop.py
+          tar czf "$name.tar.gz" -C target/release exmanager-mcp inner-loop.py
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:

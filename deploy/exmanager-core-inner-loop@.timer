@@ -1,0 +1,9 @@
+[Unit]
+Description=Pass over ExManager reminders and approved chats every three hours (%i)
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=3h
+
+[Install]
+WantedBy=timers.target
