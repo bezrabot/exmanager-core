@@ -26,6 +26,10 @@ Three: **person**, **group**, **matter**. The rest follows from links.
 
 Two links between matters: *within* (one matter above, any depth) and *waits for* (many matters, a date, or somebody's answer). A circle is shown to the person with the question which link to remove; other work goes on.
 
+Over MCP, `add_matter` and `change_matter` accept `waits_for`, an array such as `[{"kind":"matter","value":"matter-id"},{"kind":"until","value":1798632000000},{"kind":"answer_from","value":"person-id"}]`. The date is in UTC milliseconds. Changing the array replaces it; omit it to keep the waits, or pass `[]` to remove them. Use `undo_last` to take back the change. Remove an answer wait when the answer comes.
+
+Matter results show `startable`: an open matter can start if it has no visible open prerequisite, future date or pending answer. Missing and hidden matter links do not block from the caller's point of view. A visible wait cycle stays in the record and is shown as a chain with a question about which link to remove.
+
 - Any matter can be split at any time, a subtree can move or become a project; sources and history stay.
 - Today shows only steps that can be done now, each with its path.
 - No percentages: show what is left, what holds it and for how many days nothing moved.

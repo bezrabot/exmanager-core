@@ -558,3 +558,6 @@ async fn an_unknown_token_gets_nothing() {
 
 #[path = "two_people/restart.rs"]
 mod restart;
+
+#[path = "two_people/waits.rs"]
+mod waits;
