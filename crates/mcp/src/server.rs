@@ -21,6 +21,7 @@ use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use std::sync::Arc;
 
 mod args;
+mod page;
 mod transport;
 
 use args::*;
@@ -104,7 +105,8 @@ impl ExManager {
         let now = (self.now)();
         self.with_book(parts, move |opened, who| {
             let edit = decide(&opened.book, who)?;
-            write_answer(opened, who, edit, now)
+            opened.write(&edit)?;
+            Ok(write_answer(opened, who, edit, now))
         })
         .await
     }
@@ -115,8 +117,7 @@ fn write_answer(
     who: &PersonId,
     edit: Edit,
     now: Millis,
-) -> Result<serde_json::Value, Refusal> {
-    opened.write(&edit)?;
+) -> serde_json::Value {
     let changed: Vec<_> = edit
         .matters
         .iter()
@@ -124,7 +125,7 @@ fn write_answer(
         .collect();
     let mut warnings = edit.warnings;
     warnings.extend(changed.iter().filter_map(|matter| matter.warning.clone()));
-    Ok(serde_json::json!({ "changed": changed, "warnings": warnings }))
+    serde_json::json!({ "changed": changed, "warnings": warnings })
 }
 
 fn answer(
@@ -243,15 +244,9 @@ impl ExManager {
         let id = args.id.clone();
         let now = (self.now)();
         self.with_book(&parts, move |opened, who| {
-            if let Some(expected) = &args.if_revision
-                && &opened.revision(&id)? != expected
-            {
-                return Err(Refusal::Invalid(
-                    "Conflict: changed on disk; reload before writing".into(),
-                ));
-            }
-            let edit = book::change(&opened.book, who, &id, change(args)?)?;
-            write_answer(opened, who, edit, now)
+            let expected = args.if_revision.clone();
+            let edit = opened.change_matter(&id, expected.as_deref(), change(args)?)?;
+            Ok(write_answer(opened, who, edit, now))
         })
         .await
     }
@@ -351,6 +346,24 @@ impl ExManager {
             _ => Err(Refusal::Invalid(
                 "provide both link and promises, or neither".into(),
             )),
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Read or replace your private reminder settings. Omit settings to read; undo_last can undo a replacement."
+    )]
+    async fn reminder_settings(
+        &self,
+        Parameters(args): Parameters<PreferenceArgs>,
+        Extension(parts): Extension<http::request::Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.with_book(&parts, move |opened, _| {
+            let preferences = match args.settings {
+                Some(settings) => opened.set_preferences(settings)?,
+                None => opened.preferences()?,
+            };
+            Ok(json(preferences))
         })
         .await
     }

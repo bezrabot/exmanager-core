@@ -185,6 +185,22 @@ impl Store {
         Ok(())
     }
 
+    pub fn issue_web(conn: &Connection, key: &str, person: &str, expires: i64) -> Result<()> {
+        conn.execute(
+            "INSERT INTO credentials (id,kind,owner,client,expires) VALUES (?,'web',?,'',?)",
+            params![hash(key.as_bytes()), person, expires],
+        )?;
+        Ok(())
+    }
+
+    pub fn end_web(conn: &Connection, key: &str) -> Result<()> {
+        conn.execute(
+            "DELETE FROM credentials WHERE id = ? AND kind = 'web'",
+            [hash(key.as_bytes())],
+        )?;
+        Ok(())
+    }
+
     pub fn end(conn: &Connection, person: &str) -> Result<()> {
         conn.execute("DELETE FROM credentials WHERE owner = ?", [person])?;
         Ok(())

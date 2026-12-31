@@ -224,3 +224,8 @@ mod tests {
         assert!(args.action().is_err());
     }
 }
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(super) struct PreferenceArgs {
+    pub(super) settings: Option<crate::files::preferences::Preferences>,
+}

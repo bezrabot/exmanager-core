@@ -172,7 +172,7 @@ pub(super) fn affected(batch: &Batch) -> impl Iterator<Item = &str> {
                     .file
                     .parent()
                     .and_then(Path::file_name)
-                    .is_some_and(|dir| dir != "finds")
+                    .is_some_and(|dir| dir == "matters" || dir == "shared")
         })
         .filter_map(|change| change.file.file_stem()?.to_str())
 }
