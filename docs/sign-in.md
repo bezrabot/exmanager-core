@@ -78,7 +78,8 @@ the old credentials stay unusable. There is no token-file option.
   fetch the document rather than using an old callback list.
 - The later public edge must use one HTTPS origin as `--issuer`, route
   `/mcp`, both well-known metadata paths, `/authorize`, `/register`,
-  `/token`, `/signin` and `/signin.js` to the same loopback server, and
+  `/token`, `/signin`, `/signin.js`, `/`, `/page.css` and `/page/*` to the
+  same loopback server, and
   preserve the browser's `Origin`, the request's `Host` (`/mcp` answers only
   to the issuer's name and to loopback names) and the OAuth headers. Configure request
   rate limits at that edge (in particular for public `/register`) and
@@ -122,3 +123,20 @@ sign-in through the public name, a matter, a restart, revocation; with
 `SSH-HOST` the client runs on that machine. `install` opens the public
 name once with `publish NAME PORT`, whose edge passes every path of that
 one name to the server and leaves the browser's `Origin` as it is.
+
+## Страница дел
+
+Откройте обычный адрес сервера в браузере и вставьте личную ссылку-приглашение.
+Можно также открыть приглашение и выбрать «Открыть дела». Если вы уже
+использовали одно приглашение для MCP, запросите другое: каждое действует
+только один раз. После входа сохраните обычный адрес сервера без приглашения.
+Выход на странице завершает только сеанс этого браузера. Отзыв доступа
+завершает также сеансы браузера.
+
+На вкладке «Сегодня» показаны ваши открытые шаги, которые можно начать.
+Кнопка «Закрыть» сразу закрывает дело и в MCP. Дерево и закрытые дела видны
+на вкладке «По проекту», а обещания и ожидания — на вкладке «Кто кого ждёт».
+Одни и те же права действуют на странице и в MCP. В настройках можно изменить
+смещение от UTC, тихие часы и дневной предел напоминаний для себя.
+Кнопка «Отменить последнее изменение» отменяет последнее изменение,
+сделанное от вашего имени на странице или через MCP.

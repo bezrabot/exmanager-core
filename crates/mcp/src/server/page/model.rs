@@ -1,0 +1,180 @@
+//! Work only with matters already visible to the caller.
+
+use crate::book::{Book, Refusal, find_visible};
+use crate::views::{self, Filter, MatterView};
+use exmanager_core::Millis;
+use exmanager_core::matters::{Party, State, Wait};
+use exmanager_core::people::PersonId;
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Tab {
+    #[default]
+    Today,
+    Project,
+    Waiting,
+    Settings,
+}
+
+pub(super) struct Row {
+    pub matter: MatterView,
+    pub can_start: bool,
+    pub promise: Option<(String, String)>,
+    pub waits: Vec<String>,
+}
+
+pub(super) struct Page(pub Vec<Row>);
+
+fn party(book: &Book, person: &PersonId, party: &Party) -> String {
+    match party {
+        Party::Person(id) if id == person => "Вы".into(),
+        Party::Person(id) => book
+            .directory
+            .people
+            .iter()
+            .find(|p| &p.id == id)
+            .map_or_else(|| id.0.clone(), |p| p.name.clone()),
+        Party::Group(id) => book
+            .directory
+            .groups
+            .iter()
+            .find(|g| &g.id == id)
+            .map_or_else(|| id.0.clone(), |g| g.name.clone()),
+    }
+}
+
+impl Page {
+    pub(super) fn new(book: &Book, person: &PersonId, now: Millis) -> Result<Self, Refusal> {
+        let views = views::list(
+            book,
+            person,
+            &Filter {
+                all_states: true,
+                within: None,
+            },
+        )?;
+        let mut rows = Vec::new();
+        for matter in views {
+            let full = find_visible(book, person, &matter.id)?;
+            let open = full.state == State::Open;
+            let waits: Vec<_> = full
+                .waits_for
+                .iter()
+                .filter_map(|wait| match wait {
+                    Wait::Matter(id) => find_visible(book, person, &id.0)
+                        .ok()
+                        .filter(|m| m.state == State::Open)
+                        .map(|m| format!("Ждём завершения дела «{}».", m.title)),
+                    Wait::Until(at) if *at > now => Some(format!("Ждём до {}.", date(*at, 0))),
+                    Wait::AnswerFrom(id) => Some(format!(
+                        "Ждём ответа. Кто должен ответить: {}.",
+                        party(book, person, &Party::Person(id.clone()))
+                    )),
+                    Wait::Until(_) => None,
+                })
+                .collect();
+            let can_start = open
+                && full.doer == Party::Person(person.clone())
+                && matter.open_sub_matters == 0
+                && waits.is_empty();
+            let promise = (open && full.doer != full.needed_by).then(|| {
+                (
+                    party(book, person, &full.needed_by),
+                    party(book, person, &full.doer),
+                )
+            });
+            rows.push(Row {
+                matter,
+                can_start,
+                promise,
+                waits,
+            });
+        }
+        let path = |row: &Row| {
+            row.matter
+                .path
+                .iter()
+                .map(|step| (step.title.clone(), step.id.clone()))
+                .chain([(row.matter.title.clone(), row.matter.id.clone())])
+                .collect::<Vec<_>>()
+        };
+        rows.sort_by_cached_key(path);
+        Ok(Self(rows))
+    }
+}
+
+pub(super) fn minute(value: &str) -> Option<u32> {
+    let (hours, minutes) = value.split_once(':')?;
+    if hours.len() != 2
+        || minutes.len() != 2
+        || !hours
+            .bytes()
+            .chain(minutes.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hours: u32 = hours.parse().ok()?;
+    let minutes: u32 = minutes.parse().ok()?;
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+pub(super) fn date(at: Millis, offset_min: i32) -> String {
+    chrono::DateTime::from_timestamp_millis(at.saturating_add(Millis::from(offset_min) * 60_000))
+        .map_or_else(
+            || "дата не указана".into(),
+            |d| d.format("%d.%m.%Y").to_string(),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::book::{NewMatter, add, apply};
+
+    #[test]
+    fn today_only_offers_ready_steps_and_private_links_are_absent() {
+        let person = PersonId("test-a".into());
+        let other = PersonId("test-b".into());
+        let mut book = Book::default();
+        for (owner, id) in [(&person, "root"), (&person, "step"), (&other, "hidden")] {
+            let within = (id == "step").then(|| "root".into());
+            let edit = add(
+                &book,
+                owner,
+                id.into(),
+                NewMatter {
+                    title: id.into(),
+                    within,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            apply(&mut book, &edit);
+        }
+        book.matters[1].waits_for = vec![
+            Wait::Matter(exmanager_core::matters::MatterId("hidden".into())),
+            Wait::Until(42),
+        ];
+        let before = Page::new(&book, &person, 41).unwrap();
+        assert_eq!(before.0.len(), 2);
+        assert!(before.0.iter().all(|row| !row.can_start));
+        assert_eq!(before.0[1].matter.path[0].id, "root");
+        assert_eq!(before.0[1].waits.len(), 1);
+        let ready = Page::new(&book, &person, 42).unwrap();
+        assert!(!ready.0[0].can_start);
+        assert!(ready.0[1].can_start);
+        assert_eq!(party(&book, &person, &Party::Person(other)), "test-b");
+    }
+
+    #[test]
+    fn times_use_local_minutes_and_dates() {
+        assert_eq!(minute("23:59"), Some(1439));
+        for bad in ["12:60", "24:00", "1:03", "-1:00", "08:00:30"] {
+            assert_eq!(minute(bad), None);
+        }
+        assert_eq!(date(0, -60), "31.12.1969");
+        assert_eq!(date(Millis::MAX, 1), "дата не указана");
+    }
+}

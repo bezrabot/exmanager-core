@@ -83,4 +83,4 @@ FastAgent reports tokens per run, and a run knows its person and matter. Limits 
 4. The MCP server with sign-in: two people, nobody sees the other's private matters.
 5. Chats from UserIO and the finding of promises. Consent of the people in a chat comes first.
 6. Reminders and the morning message, the Telegram account with buttons (tested in a test chat).
-7. The page; its look is shown as pictures before the code.
+7. *Built*: one [page for the signed-in person](sign-in.md#страница-дел), with ready work, the visible project tree, waiting, and private reminder settings. Closing and undo use the same commands and vault as MCP.

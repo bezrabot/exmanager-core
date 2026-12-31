@@ -5,7 +5,7 @@ use crate::book::{Book, Refusal};
 use exmanager_core::Millis;
 use exmanager_core::occasions::{AgentId, Decision, Standing};
 use exmanager_core::people::PersonId;
-use exmanager_core::say::{Contacts, Input, Say, what_to_say_now};
+use exmanager_core::say::{Contacts, Input, Say, Settings, what_to_say_now};
 use matters_in_files::RecordedOccasion;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -17,6 +17,7 @@ fn suggestions(
     person: &PersonId,
     records: Vec<RecordedOccasion>,
     now: Millis,
+    settings: Settings,
 ) -> Vec<Say> {
     // Shared viewers can read a matter but do not speak on its watcher's behalf.
     let matters: Vec<_> = book
@@ -38,9 +39,16 @@ fn suggestions(
     let mut standings = BTreeMap::new();
     for record in records {
         if let Standing::Said { to, .. } = &record.standing
-            && record
-                .said_at
-                .is_some_and(|at| at <= now && at.div_euclid(DAY) == now.div_euclid(DAY))
+            && record.said_at.is_some_and(|at| {
+                let offset = if to == person {
+                    Millis::from(settings.offset_min) * 60_000
+                } else {
+                    0
+                };
+                at <= now
+                    && at.saturating_add(offset).div_euclid(DAY)
+                        == now.saturating_add(offset).div_euclid(DAY)
+            })
         {
             *sent_today.entry(to.clone()).or_default() += 1;
         }
@@ -53,7 +61,7 @@ fn suggestions(
         standings: &standings,
         // Consent is not tracked by this tool, so outside letters always ask.
         contacts: &Contacts::default(),
-        settings: &BTreeMap::new(),
+        settings: &BTreeMap::from([(person.clone(), settings)]),
         sent_today: &sent_today,
         now,
     })
@@ -69,7 +77,8 @@ impl Opened<'_> {
             self.warnings.push(SET_ASIDE_NOTICE.into());
         }
         let mut reminders = Vec::new();
-        for say in suggestions(&self.book, self.person, records.value, now) {
+        let rules = self.preferences()?.reminder_rules();
+        for say in suggestions(&self.book, self.person, records.value, now, rules) {
             let claim = match store.claim(&say.occasion, agent, now) {
                 Ok(claim) => claim,
                 Err(_) if reminders.is_empty() => {
@@ -167,10 +176,10 @@ mod tests {
             }));
             records
         };
-        let planned = suggestions(&book, &anna, records(now - DAY), now);
+        let planned = suggestions(&book, &anna, records(now - DAY), now, Settings::default());
         assert_eq!(planned.len(), 1);
         assert_eq!(planned[0].kind, Kind::Answered);
         assert_eq!(planned[0].occasion.matter, own.id);
-        assert!(suggestions(&book, &anna, records(now), now).is_empty());
+        assert!(suggestions(&book, &anna, records(now), now, Settings::default()).is_empty());
     }
 }

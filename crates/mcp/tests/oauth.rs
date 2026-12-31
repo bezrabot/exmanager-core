@@ -276,6 +276,137 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         serde_json::from_str(added["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(matter["changed"][0]["watcher"], "invented-account");
 
+    // The browser uses its own one-time session, but changes the same private book.
+    let other = PersonId("invented-other-account".into());
+    let other_vault = data.join("private").join(&other.0);
+    for folder in ["matters", "finds"] {
+        private_dir.create(other_vault.join(folder)).unwrap();
+    }
+    let hidden = exmanager_mcp::book::add(
+        &Default::default(),
+        &other,
+        "other-secret-case".into(),
+        exmanager_mcp::book::NewMatter {
+            title: "Hidden invented title".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    matters_in_files::Store::new(other_vault.join("matters"))
+        .create(&matters_in_files::Document::new(
+            hidden.matters[0].1.clone(),
+        ))
+        .unwrap();
+
+    let page = format!("{issuer}/");
+    let sign_in = |link: &str| {
+        http.post(format!("{issuer}/page/sign-in"))
+            .header("Origin", &issuer)
+            .form(&[("invitation", link)])
+            .send()
+    };
+    let browser_link = oauth.invite(&person, 3600).unwrap();
+    let signed_in = sign_in(&browser_link).await.unwrap();
+    assert_eq!(signed_in.status(), 303);
+    let web_cookie = signed_in.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    assert_eq!(sign_in(&browser_link).await.unwrap().status(), 400);
+    let shown = http
+        .get(&page)
+        .header("Cookie", web_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(shown.status(), 200);
+    // Browser form navigations with no-referrer send a null Origin.
+    assert_eq!(shown.headers()["referrer-policy"], "same-origin");
+    let html = shown.text().await.unwrap();
+    assert!(html.contains("Make a paper model"));
+    assert!(!html.contains("Hidden invented title"));
+    assert!(!html.contains("other-secret-case"));
+    let id = matter["changed"][0]["id"].as_str().unwrap();
+    let revision = html
+        .split_once("name=revision value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let close = |origin: &str, id: &str| {
+        http.post(format!("{issuer}/page/close"))
+            .header("Origin", origin)
+            .header("Cookie", web_cookie)
+            .form(&[("id", id), ("revision", revision)])
+            .send()
+    };
+    assert_eq!(
+        close("https://foreign.test", id).await.unwrap().status(),
+        403
+    );
+    assert_eq!(
+        close(&issuer, "other-secret-case").await.unwrap().status(),
+        404
+    );
+    assert_eq!(close(&issuer, id).await.unwrap().status(), 303);
+    let read = json_body(
+        mcp(
+            &http,
+            &resource,
+            access,
+            "tools/call",
+            json!({"name":"read_matter","arguments":{"id":id}}),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let read: Value =
+        serde_json::from_str(read["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(read["state"], "done");
+
+    let prefs = http
+        .post(format!("{issuer}/page/settings"))
+        .header("Origin", &issuer)
+        .header("Cookie", web_cookie)
+        .form(&[
+            ("offset_min", "180"),
+            ("quiet_start", "23:00"),
+            ("quiet_end", "08:30"),
+            ("max_per_day", "3"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prefs.status(), 303);
+    let preferences = |name| {
+        mcp(
+            &http,
+            &resource,
+            access,
+            "tools/call",
+            json!({"name":name,"arguments":{}}),
+        )
+    };
+    let saved = json_body(preferences("reminder_settings").await, StatusCode::OK).await;
+    let saved: Value =
+        serde_json::from_str(saved["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(saved["offset_min"], 180);
+    let undone = json_body(preferences("undo_last").await, StatusCode::OK).await;
+    assert!(undone["result"]["content"].is_array(), "{undone}");
+    assert_ne!(
+        undone["result"]["isError"].as_bool(),
+        Some(true),
+        "{undone}"
+    );
+    let restored = json_body(preferences("reminder_settings").await, StatusCode::OK).await;
+    let restored: Value =
+        serde_json::from_str(restored["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(restored["offset_min"], 0);
+
     let refresh = |credential: &str| {
         http.post(token)
             .form(&[
@@ -365,6 +496,19 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
             .unwrap()
             .status(),
         400
+    );
+    let after_revoke = http
+        .get(page)
+        .header("Cookie", web_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        !after_revoke
+            .text()
+            .await
+            .unwrap()
+            .contains("Make a paper model")
     );
     assert_eq!(consent(&pending).await.unwrap().status(), 400);
     assert_eq!(consent(&own).await.unwrap().status(), 400);

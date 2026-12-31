@@ -11,6 +11,7 @@ FOLDER/
   private/INVENTED-ID/matters/  # the watcher's private Markdown records
   private/INVENTED-ID/finds/    # that person's Markdown finds
   private/INVENTED-ID/chats.json # that person's chat list and taken message links
+  private/INVENTED-ID/reminders.json # that person’s reminder settings, if changed
   private/INVENTED-ID/recordings/ # original voice bytes and source links
   private/INVENTED-ID/.history/ # private write intents and undo history
   shared/                     # only the current files of matters with viewers
@@ -65,9 +66,16 @@ actually said. The tool does not send anything or grant consent. A silent
 claim lasts five minutes and suppresses repeat handouts even to the same
 agent. Record `said` to prevent further handouts for that occasion.
 
-Reminders use the core defaults: UTC, quiet from 22:00 to 08:00, five
+By default reminders use UTC, quiet hours from 22:00 to 08:00, five
 messages per addressee per day, and an outside reminder starting one day
-before the due date. The daily count uses timestamps recorded by `said`;
+before the due date. In the web settings or with `reminder_settings`, the
+signed-in person can change the UTC offset (minutes east), quiet hours
+(local minutes since midnight in MCP) and daily limit for reminders to them.
+Omit `settings` to read; pass all four fields to replace:
+`{"settings":{"offset_min":180,"quiet_start_min":1320,"quiet_end_min":480,"max_per_day":5}}`.
+`undo_last` can undo these changes just like a matter edit. Other addressees
+still use defaults; their private settings are not read. The daily count
+uses timestamps recorded by `said`;
 older records without a timestamp still prevent repeats. A single
 top-level directory group is treated as home; without one, another doer
 is treated as outside. The watcher must confirm outside letters.
