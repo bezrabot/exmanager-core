@@ -136,7 +136,7 @@ fn only_the_watcher_hands_a_matter_to_somebody_who_sees_it() {
     let anna = person("anna");
     let boris = person("boris");
     let handed = take(&book, &anna, "shared", Take::HandTo(boris.clone())).unwrap();
-    assert_eq!(handed.matters[0].1.doer, Party::Person(boris));
+    assert_eq!(handed.matters[0].1.doer, Party::Person(boris.clone()));
     assert!(matches!(
         take(&book, &boris, "shared", Take::HandTo(anna.clone())),
         Err(Refusal::NotAllowed(_))

@@ -158,12 +158,12 @@ impl ExManager {
         Parameters(args): Parameters<ListArgs>,
         Extension(parts): Extension<http::request::Parts>,
     ) -> Result<CallToolResult, ErrorData> {
-        let filter = Filter {
-            within: args.within,
-            all_states: args.all_states,
-            held: args.held.as_deref().map(views::parse_held).transpose()?,
-        };
         self.read(&parts, move |book, who| {
+            let filter = Filter {
+                within: args.within,
+                all_states: args.all_states,
+                held: args.held.as_deref().map(views::parse_held).transpose()?,
+            };
             let matters = views::list(book, who, &filter)?;
             Ok(serde_json::json!({ "count": matters.len(), "matters": matters }))
         })

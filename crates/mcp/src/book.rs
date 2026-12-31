@@ -82,7 +82,7 @@ pub fn find_visible<'a>(
 /// Who holds the work of a matter, seen from one person. The one who needs it
 /// does it themselves unless somebody else took it or was handed it: that
 /// state is free to take, a matter another person does is not.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Holding {
     /// The caller does it.
     Mine,
@@ -95,8 +95,13 @@ pub enum Holding {
 pub fn holding(matter: &Matter, caller: &PersonId) -> Holding {
     match &matter.doer {
         Party::Person(who) if who == caller => Holding::Mine,
-        Party::Person(who) if *who == matter.needed_by => Holding::Free,
-        Party::Person(who) => Holding::Theirs(who.clone()),
+        Party::Person(who) => {
+            if matches!(&matter.needed_by, Party::Person(needed) if needed == who) {
+                Holding::Free
+            } else {
+                Holding::Theirs(who.clone())
+            }
+        }
         Party::Group(_) => Holding::Free,
     }
 }

@@ -159,7 +159,12 @@ pub fn list(book: &Book, caller: &PersonId, filter: &Filter) -> Result<Vec<Matte
     Ok(visible(book, caller)
         .filter(|m| within.is_none() || m.within == within)
         .filter(|m| filter.all_states || m.state == State::Open)
-        .filter(|m| filter.held.is_none_or(|held| holding(m, caller) == held))
+        .filter(|m| {
+            filter
+                .held
+                .as_ref()
+                .is_none_or(|held| holding(m, caller) == *held)
+        })
         .map(|m| view(book, caller, m))
         .collect())
 }
@@ -338,7 +343,7 @@ mod tests {
         // Boris holds the shared matter now.
         book.matters[3].doer = Party::Person(person("boris"));
         let held = |who: &str, held: Holding| {
-            ids(&list(
+            list(
                 &book,
                 &person(who),
                 &Filter {
@@ -346,7 +351,10 @@ mod tests {
                     ..Filter::default()
                 },
             )
-            .unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<String>>()
         };
         assert_eq!(held("boris", Holding::Mine), ["b-top", "shared"]);
         assert_eq!(held("boris", Holding::Free), ["b-top", "shared"]);
