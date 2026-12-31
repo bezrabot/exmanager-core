@@ -151,7 +151,9 @@ impl<'a> MatterGraph<'a> {
                 ]
             })
             .filter_map(|(relation, chain)| {
-                chain.map(|chain| format!("{relation} cycle: {chain}. Which link should be removed?"))
+                chain.map(|chain| {
+                    format!("{relation} cycle: {chain}. Which link should be removed?")
+                })
             })
     }
 
