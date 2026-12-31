@@ -328,6 +328,130 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
     assert!(html.contains("Make a paper model"));
     assert!(!html.contains("Hidden invented title"));
     assert!(!html.contains("other-secret-case"));
+    const CHAT: &str = "conv_invented_new";
+    const PRIVATE_CHAT: &str = "conv_invented_other";
+    let chat_files = Files::open(&data).unwrap();
+    let register_chat = |owner: &PersonId, id| {
+        exmanager_mcp::messages::check(&chat_files, owner, id, "https://example.test/unread")
+            .unwrap()
+    };
+    let other = PersonId("invented-other-account".into());
+    for folder in ["matters", "finds"] {
+        private_dir
+            .create(data.join("private").join(&other.0).join(folder))
+            .unwrap();
+    }
+    assert_eq!(
+        register_chat(&person, CHAT),
+        Some(exmanager_mcp::messages::Outcome::Undecided { ask: true })
+    );
+    assert_eq!(
+        register_chat(&person, CHAT),
+        Some(exmanager_mcp::messages::Outcome::Undecided { ask: false })
+    );
+    register_chat(&other, PRIVATE_CHAT);
+    let home = || http.get(&page).header("Cookie", web_cookie).send();
+    let question = "Разрешить чтение нового чата";
+    let html_with_chat = home().await.unwrap().text().await.unwrap();
+    assert_eq!(html_with_chat.matches(question).count(), 1);
+    assert!(html_with_chat.contains(CHAT));
+    assert!(html_with_chat.contains("Новые"));
+    assert!(!html_with_chat.contains(PRIVATE_CHAT));
+    assert!(!html_with_chat.contains("https://example.test/unread"));
+
+    let chat_edit = |origin: &str, cookie: &str, action: &str, id: &str| {
+        http.post(format!("{issuer}/page/chats"))
+            .header("Origin", origin)
+            .header("Cookie", cookie)
+            .form(&[("id", id), ("action", action), ("category", "Учебные")])
+            .send()
+    };
+    assert_eq!(
+        chat_edit(&issuer, "", "yes", CHAT).await.unwrap().status(),
+        401
+    );
+    assert_eq!(
+        chat_edit("https://foreign.test", web_cookie, "yes", CHAT)
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        chat_edit(&issuer, web_cookie, "yes", PRIVATE_CHAT)
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(
+        chat_edit(&issuer, web_cookie, "yes", CHAT)
+            .await
+            .unwrap()
+            .status(),
+        303
+    );
+    assert_eq!(
+        chat_edit(&issuer, web_cookie, "yes", CHAT)
+            .await
+            .unwrap()
+            .status(),
+        303
+    );
+    assert_eq!(
+        chat_edit(&issuer, web_cookie, "no", CHAT)
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(register_chat(&person, CHAT), None);
+    assert!(
+        !home()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains(question)
+    );
+    let chats = exmanager_mcp::messages::list(&chat_files, &person).unwrap();
+    assert_eq!(chats.chats[0].category, "Учебные");
+    assert_eq!(
+        chat_edit(&issuer, web_cookie, "forget", CHAT)
+            .await
+            .unwrap()
+            .status(),
+        303
+    );
+    assert_eq!(
+        exmanager_mcp::messages::list(&chat_files, &person)
+            .unwrap()
+            .reads(CHAT),
+        None
+    );
+    assert_eq!(
+        chat_edit(&issuer, web_cookie, "undo", "")
+            .await
+            .unwrap()
+            .status(),
+        303
+    );
+    assert_eq!(register_chat(&person, CHAT), None);
+    assert_eq!(
+        chat_edit(&issuer, web_cookie, "set_no", "conv_invented_manual")
+            .await
+            .unwrap()
+            .status(),
+        303
+    );
+    assert_eq!(
+        exmanager_mcp::messages::list(&chat_files, &person)
+            .unwrap()
+            .reads("conv_invented_manual"),
+        Some(false)
+    );
+
     let id = matter["changed"][0]["id"].as_str().unwrap();
     let revision = html
         .split_once("name=revision value=\"")
@@ -456,6 +580,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
     let own: Value =
         serde_json::from_str(own["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let own = own["link"].as_str().unwrap().to_owned();
+    assert_eq!(sign_in(&own).await.unwrap().status(), 400);
     assert!(own.starts_with(&format!("{issuer}/signin#")));
 
     let last = code(consent(&admin(&["invite", &person.0])).await.unwrap());
