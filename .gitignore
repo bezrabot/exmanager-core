@@ -1,2 +1,6 @@
 /target
 __pycache__/
+/bin/
+/var/
+/.tmp/
+/config/local.env

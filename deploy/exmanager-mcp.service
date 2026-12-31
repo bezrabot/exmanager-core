@@ -1,0 +1,14 @@
+[Unit]
+Description=ExManager MCP server
+
+[Service]
+WorkingDirectory=%h/agents-projects/exmanager-core
+EnvironmentFile=%h/agents-projects/exmanager-core/config/local.env
+ExecStart=%h/agents-projects/exmanager-core/bin/current/exmanager-mcp serve --data %h/agents-projects/exmanager-core/var/state/exmanager/data --auth-dir %h/.local/state/exmanager-core/auth --issuer ${EXMANAGER_ISSUER} --port ${EXMANAGER_PORT}
+KillSignal=SIGINT
+StandardOutput=append:%h/agents-projects/exmanager-core/var/log/exmanager-mcp.log
+StandardError=inherit
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

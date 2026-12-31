@@ -1,0 +1,152 @@
+#!/bin/sh
+# ExManager on its server. Everything lives in this folder, except the authorization
+# folder, which the server refuses inside a Git checkout: it is in
+# ~/.local/state/exmanager-core/auth. No step needs root.
+#   install [COMMIT]   download the release GitHub Actions built for COMMIT (default: the
+#                      newest on main), switch to it, restart, open the public name once
+#   rollback           switch back to the release before the current one and restart
+#   backup             copy the data folder to var/backups; the timer does this daily
+#   invite PERSON-ID   print the person's invitation link and prepare their private folder
+#   revoke PERSON-ID   end the person's access at once
+#   check [SSH-HOST]   an invented person signs in through the public name, adds a matter,
+#                      the service restarts, the matter is still there, the person is revoked.
+#                      With SSH-HOST the client runs on that machine instead of this one.
+# The public origin stays out of the repository in config/local.env. The first
+# install writes it: EXMANAGER_ISSUER=https://NAME deploy/exmanager.sh install
+set -eu
+
+PROJECT=$HOME/agents-projects/exmanager-core
+STATE=$PROJECT/var/state/exmanager
+AUTH=$HOME/.local/state/exmanager-core/auth
+SETTINGS=$PROJECT/config/local.env
+BIN=$PROJECT/bin/current/exmanager-mcp
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+
+say() { echo "exmanager: $*" >&2; }
+die() { say "$*"; exit 1; }
+
+settings() {
+    if [ ! -f "$SETTINGS" ]; then
+        [ "${EXMANAGER_ISSUER:-}" ] || die "first install: EXMANAGER_ISSUER=https://NAME $0 install"
+        install -d -m 700 "${SETTINGS%/*}"
+        (umask 077; printf 'EXMANAGER_ISSUER=%s\nEXMANAGER_PORT=%s\n' \
+            "$EXMANAGER_ISSUER" "${EXMANAGER_PORT:-8730}" > "$SETTINGS")
+    fi
+    . "$SETTINGS"
+    [ "${EXMANAGER_ISSUER#https://}" != "$EXMANAGER_ISSUER" ] || die "EXMANAGER_ISSUER must be an https origin"
+}
+
+repo() { cd "$PROJECT" && gh repo view --json nameWithOwner --jq .nameWithOwner; }
+reads() { readlink "$PROJECT/bin/$1" 2>/dev/null || true; }
+link() {  # make bin/NAME a symlink to TARGET in one step
+    ln -sfn "$2" "$PROJECT/bin/$1.tmp" && mv -T "$PROJECT/bin/$1.tmp" "$PROJECT/bin/$1"
+}
+restart() {
+    systemctl --user restart exmanager-mcp.service
+    sleep 1
+    systemctl --user is-active --quiet exmanager-mcp.service || die "not running: journalctl --user -u exmanager-mcp"
+}
+
+release() {  # COMMIT: bin/releases/<its first 12 signs>, downloaded and tried unless already there
+    short=$(printf %.12s "$1")
+    dest=$PROJECT/bin/releases/$short
+    if [ ! -x "$dest/exmanager-mcp" ]; then
+        name=exmanager-mcp-$short-x86_64-unknown-linux-gnu
+        id=$(gh api "repos/$(repo)/actions/artifacts?name=$name" --jq '.artifacts[0].id // empty')
+        [ -n "$id" ] || die "GitHub Actions has no $name yet; see its Release workflow"
+        tmp=$PROJECT/.tmp/release-$short
+        rm -rf "$tmp"
+        install -d "$tmp"
+        gh api "repos/$(repo)/actions/artifacts/$id/zip" > "$tmp/$name.zip"
+        unzip -q "$tmp/$name.zip" -d "$tmp"
+        tar xzf "$tmp/$name.tar.gz" -C "$tmp"
+        "$tmp/exmanager-mcp" 2>&1 | grep -q 'usage: exmanager-mcp' || die "the binary does not run on this machine"
+        chmod 755 "$tmp/exmanager-mcp"
+        mv "$tmp" "$dest"
+    fi
+}
+
+install_cmd() {
+    settings
+    install -d -m 700 "$STATE/data" "$AUTH" "$PROJECT/var/backups"
+    install -d "$PROJECT/var/log" "$PROJECT/bin/releases" "$PROJECT/.tmp"
+    commit=${1:-}
+    [ -n "$commit" ] || commit=$(gh run list -R "$(repo)" --workflow release.yml --branch main --status success \
+        --limit 1 --json headSha --jq '.[0].headSha')
+    [ -n "$commit" ] || die "no successful Release run on main yet; see GitHub Actions"
+    release "$commit"
+    old=$(reads current)
+    new=releases/$(printf %.12s "$commit")
+    if [ "$old" != "$new" ]; then
+        [ -n "$old" ] && link previous "$old"
+        link current "$new"
+    fi
+    for unit in exmanager-mcp.service exmanager-backup.service exmanager-backup.timer; do
+        [ -e "$HOME/.config/systemd/user/$unit" ] || systemctl --user link "$PROJECT/deploy/$unit"
+    done
+    systemctl --user daemon-reload
+    systemctl --user enable exmanager-mcp.service exmanager-backup.timer
+    restart
+    systemctl --user start exmanager-backup.timer
+    name=${EXMANAGER_ISSUER#https://}
+    publish list | grep -q "^https://$name\." || publish "$name" "$EXMANAGER_PORT" --path /signin
+    say "running $commit at $EXMANAGER_ISSUER/mcp"
+}
+
+rollback_cmd() {
+    old=$(reads previous)
+    cur=$(reads current)
+    [ -n "$old" ] && [ "$old" != "$cur" ] || die "nothing to roll back to: $cur is the only release"
+    link current "$old"
+    link previous "$cur"
+    restart
+    say "running $old again; one more rollback returns to $cur"
+}
+
+backup_cmd() {
+    root=$PROJECT/var/backups/exmanager
+    install -d -m 700 "$root"
+    today=$root/$(date +%F)
+    rm -rf "$today"
+    cp -a "$STATE/data" "$today"
+    for old in $(ls "$root" | sort | head -n -7); do rm -rf "$root/$old"; done
+}
+
+invite_cmd() {
+    settings
+    "$BIN" invite "$1" --auth-dir "$AUTH" --issuer "$EXMANAGER_ISSUER"
+    install -d -m 700 "$STATE/data/private/$1" "$STATE/data/private/$1/matters" "$STATE/data/private/$1/finds"
+}
+
+revoke_cmd() {
+    settings
+    "$BIN" revoke "$1" --auth-dir "$AUTH" --issuer "$EXMANAGER_ISSUER"
+}
+
+check_cmd() {
+    settings
+    host=${1:-}
+    client() {  # the public client, here or through ssh on another machine
+        if [ -n "$host" ]; then ssh "$host" sh -s -- "$@" < "$PROJECT/deploy/signin.sh"
+        else sh "$PROJECT/deploy/signin.sh" "$@"; fi
+    }
+    person=check-$(date +%s)
+    title="Sign-in check $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    token=$(client add "$EXMANAGER_ISSUER" "$(invite_cmd "$person")" "$title")
+    restart
+    client list "$EXMANAGER_ISSUER" "$token" | grep -q "$title" || die "the matter is not there after the restart"
+    revoke_cmd "$person"
+    client list "$EXMANAGER_ISSUER" "$token" 2> /dev/null && die "$person still has access"
+    rm -rf "$STATE/data/private/$person"
+    say "$person signed in, added a matter, kept it over a restart and lost access on revoke"
+}
+
+case "${1:-}" in
+    install) install_cmd "${2:-}" ;;
+    rollback) rollback_cmd ;;
+    backup) backup_cmd ;;
+    invite) [ -n "${2:-}" ] || die "give the person ID"; invite_cmd "$2" ;;
+    revoke) [ -n "${2:-}" ] || die "give the person ID"; revoke_cmd "$2" ;;
+    check) check_cmd "${2:-}" ;;
+    *) die "install [COMMIT] | rollback | backup | invite PERSON-ID | revoke PERSON-ID | check [SSH-HOST]" ;;
+esac
