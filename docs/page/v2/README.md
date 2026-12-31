@@ -6,7 +6,7 @@ Header: logo "ExManager" with a square mark; pill tabs "Сегодня", "Про
 
 Row (everywhere): a round button on the left closes the matter (same POST as today, with revision), title, one meta line: due pill (only if due), person avatar letter + "ждёт NAME", project dot + short top-matter title. No repeated paths, no "Дело закрыто" text in rows.
 
-Today: h1 "N дел на вас"; line with weekday and date. The open ready matter with the nearest due goes first in a highlighted card. Then "Обещано NAME" (needed_by is someone else), then "Ваше". Matters under a matter titled "Потом" are folded into <details> "Идеи на потом · N" and not counted. Right column (desktop only its second card): "Кто кому должен": per person two counts with bars on one scale; then the nearest due thing others owe you. On phones the right column goes below.
+Today: h1 "N дел на вас"; line with weekday and date. The open ready matter with the nearest due goes first in a highlighted card. Then "Обещано NAME" (needed_by is someone else), then "Ваше". Matters under a matter titled "Потом" are folded into <details> "Идеи на потом · N" and not counted. No side column and no "who owes whom" block on Today (the owner asked to remove it); one column, max 760px, centred.
 
 Projects: one card per top matter in a two-column grid: title, "done из total", progress bar, open rows (first 4, rest in <details> "Ещё N дел"), done in <details> "Сделано · N", ideas folded.
 

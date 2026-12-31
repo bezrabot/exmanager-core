@@ -13,7 +13,7 @@ nav a[aria-current]{background:var(--ink);color:var(--bg)}
 h1{font-size:34px;letter-spacing:-.03em;line-height:1.1}
 h2{font-size:13px;color:var(--mute);font-weight:700;text-transform:uppercase;letter-spacing:.07em;margin:28px 0 10px}
 .sub{color:var(--mute);margin-top:6px}
-.cols{display:grid;grid-template-columns:1fr 300px;gap:28px;align-items:start}
+.one{max-width:760px;margin:0 auto}
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden}
 .row{display:flex;gap:14px;align-items:flex-start;padding:14px 18px}
 .row+.row{border-top:1px solid var(--line)}
@@ -28,12 +28,10 @@ h2{font-size:13px;color:var(--mute);font-weight:700;text-transform:uppercase;let
 .av.me{background:var(--acc)}.pline span.av,.who span.av{color:var(--card)}
 .first{border:2px solid var(--warn);margin-top:18px}
 .first .row{padding:20px}.first .t{font-size:20px}
-.side .card{padding:18px}.side .card+.card{margin-top:14px}
 .big{font-size:30px;font-weight:800;letter-spacing:-.02em}
 svg.bar{display:block;width:100%;height:8px;margin-top:8px;border-radius:4px}
 svg.bar .bg{fill:var(--line)}svg.bar .p1{fill:var(--p1)}svg.bar .p2{fill:var(--p2)}svg.bar .p3{fill:var(--p3)}
 .who{display:flex;justify-content:space-between;align-items:baseline;font-weight:600;margin-top:14px}
-.side .who:first-child{margin-top:0}
 .phead{padding:18px 18px 14px;border-bottom:1px solid var(--line)}
 .phead b{font-size:19px;letter-spacing:-.01em}
 .pline{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
@@ -41,5 +39,5 @@ svg.bar .bg{fill:var(--line)}svg.bar .p1{fill:var(--p1)}svg.bar .p2{fill:var(--p
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start;margin-top:20px}
 details{border-top:1px solid var(--line)}
 summary{padding:13px 18px;color:var(--mute);font-weight:600;font-size:14px;cursor:pointer}
-@media(max-width:760px){main{padding:16px 14px 100px}.cols,.grid{grid-template-columns:1fr}h1{font-size:28px}
-nav{position:fixed;left:12px;right:12px;bottom:12px;justify-content:space-around;margin:0;z-index:2;box-shadow:0 6px 24px #0003}.gear{margin-left:auto}header{margin-bottom:18px}.side .card+.card{display:none}.side h2{margin-top:8px}}
+@media(max-width:760px){main{padding:16px 14px 100px}.grid{grid-template-columns:1fr}h1{font-size:28px}
+nav{position:fixed;left:12px;right:12px;bottom:12px;justify-content:space-around;margin:0;z-index:2;box-shadow:0 6px 24px #0003}.gear{margin-left:auto}header{margin-bottom:18px}}
