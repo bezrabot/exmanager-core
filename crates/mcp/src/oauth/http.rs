@@ -220,7 +220,7 @@ async fn authorize(oauth: OAuth, fields: Fields, submit: Option<&HeaderMap>) -> 
             return browser::invalid_invitation();
         };
         let result = oauth.0.store.write(current, |tx| {
-            let Some(person) = Store::owner(tx, &key, "invite", current)? else {
+            let Some(person) = Store::invitation_owner(tx, &key, current)? else {
                 return Ok(None);
             };
             let ledger = Ledger {
@@ -230,7 +230,7 @@ async fn authorize(oauth: OAuth, fields: Fields, submit: Option<&HeaderMap>) -> 
             };
             let response = authorization(&registrar, ledger, request, Some(person))?;
             if has_code(&response) {
-                Store::consume_invitation(tx, &key, current)?;
+                Store::consume_invitation(tx, &key, current, false)?;
                 if is_cimd {
                     Store::register(tx, &id, &client, current, true)?;
                 }

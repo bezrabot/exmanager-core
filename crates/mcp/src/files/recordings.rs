@@ -6,6 +6,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+/// A local upload, either an existing file or bytes received over a private pipe.
+pub enum Upload<'a> {
+    File(&'a Path),
+    Bytes(&'a [u8]),
+}
+
 impl Opened<'_> {
     /// Under the data lock, publish the original and its source together.
     /// The first delivery wins; a retry ignores any replacement upload.
@@ -13,7 +19,7 @@ impl Opened<'_> {
         &self,
         id: &str,
         source: &str,
-        upload: Option<&Path>,
+        upload: Option<Upload<'_>>,
         limit: usize,
     ) -> Result<PathBuf, Refusal> {
         let vault = self.own_history()?.parent().expect("history is in vault");
@@ -38,7 +44,14 @@ impl Opened<'_> {
                         "no original was stored; supply --recording for the first delivery".into(),
                     )
                 })?;
-                let audio = read_recording(upload, limit)?;
+                let from_file;
+                let audio = match upload {
+                    Upload::File(path) => {
+                        from_file = read_recording(path, limit)?;
+                        &from_file
+                    }
+                    Upload::Bytes(bytes) => checked_audio(bytes, limit)?,
+                };
                 let stage = recordings.join(format!(".pending-{id}"));
                 // An unpublished stage can be left by an interrupted process.
                 // The data lock prevents clearing an upload another process is writing.
@@ -49,7 +62,7 @@ impl Opened<'_> {
                 }
                 ensure_dir(&stage).map_err(super::plan::refused)?;
                 write_new(&stage.join("source"), source.as_bytes()).map_err(unavailable)?;
-                write_new(&stage.join("recording.ogg"), &audio).map_err(unavailable)?;
+                write_new(&stage.join("recording.ogg"), audio).map_err(unavailable)?;
                 sync_directory(&stage).map_err(unavailable)?;
                 fs::rename(&stage, &entry).map_err(unavailable)?;
             }
@@ -81,6 +94,11 @@ pub(crate) fn read_recording(path: &Path, limit: usize) -> Result<Vec<u8>, Refus
     file.take((limit as u64).saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(unavailable)?;
+    checked_audio(&bytes, limit)?;
+    Ok(bytes)
+}
+
+fn checked_audio(bytes: &[u8], limit: usize) -> Result<&[u8], Refusal> {
     if bytes.is_empty() || bytes.len() > limit {
         return Err(Refusal::Invalid(
             "recording is empty or over the configured size limit".into(),
@@ -109,6 +127,13 @@ fn unavailable(error: io::Error) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_nonempty_recordings_within_the_limit_are_accepted() {
+        assert_eq!(checked_audio(b"ab", 2).unwrap(), b"ab");
+        assert!(checked_audio(b"abc", 2).is_err());
+        assert!(checked_audio(b"", 2).is_err());
+    }
 
     #[test]
     fn storage_error_does_not_name_the_recording() {

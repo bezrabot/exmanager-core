@@ -237,15 +237,24 @@ their own Telegram accounts (wish 16). A user timer starts a pass about every
 identified by the private settings, never by the message text.
 
 For every new incoming message the pass claims the message id once in the
-private home, records the matter over the same signed-in MCP session as the
-loop, and answers in the same chat with \`userio.messages.prepare\` and a
+private home. It handles text over the same signed-in MCP session as the
+loop and answers in the same chat with \`userio.messages.prepare\` and a
 confirmed send. A claimed message is never sent twice: an interrupted pass
 reconciles its claim against the draft receipt before anything goes out
-again. Voice messages are transcribed only on the configured transcription
-server; a failed recognition keeps the original in the home and is answered
-with a note instead. Without a working model the message still gets an
-answer that it arrived and is kept. The journal and stdout carry counts
-only; message text never reaches logs or the repository.
+again. Without a working text model the sender still gets an acknowledgment.
+
+For a Telegram voice message the secretary downloads the original from that
+account and hands it to [\`voice-intake\`](mcp-data.md#voice-intake) through a
+private pipe. The command keeps it in the signed-in person's open vault and
+transcribes only on the configured transcription server. The secretary
+uses the transcript as the message text: the same model can add or close
+matters and reply in the same chat. A new matter uses the Telegram message
+ID as its source; the secretary does not create a separate find.
+If transcription fails, the sender is told that the recording was kept
+for another try. To recover the transcript locally, run \`voice-intake
+--transcript-only\` with the saved \`source\` and omit \`--recording\`. This
+does not replay the secretary's reply. Journal output carries counts only;
+message text never reaches logs or the repository.
 
 The private \`secretary.json\` in the home turns the secretary on; moving it
 out stops the passes:

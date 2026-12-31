@@ -155,11 +155,12 @@ A trusted local importer can deliver an OGG/Opus message for an already
 provisioned person without exposing an upload route. The importer must
 resolve the person ID from its authenticated account mapping, not from
 the message, and must have permission to send that person's recording
-to the configured transcription service. A later Telegram connection
-can hand off the downloaded bytes and a stable, credential-free message
-link using this same command. Do not let remote users invoke it on the
-server. Stage any temporary download in the person's vault, not in
-`shared/`.
+to the configured transcription service. The [UserIO secretary](inner-loop.md#userio-secretary)
+uses this command with the downloaded bytes and a stable, credential-free
+message link. Do not let remote users invoke it on the server. Pass
+\`--recording -\` to pipe the original over standard input without staging
+a file. Stage any temporary download in the person's vault, not in
+\`shared/\`.
 
 ```sh
 exmanager-mcp voice-intake INVENTED-ID --data /path/to/data \
@@ -183,13 +184,20 @@ If the command was interrupted before publishing, run it again with
 `--recording`; it replaces any unfinished staging directory for that
 source. After publication you can retry without `--recording` even
 after a restart; a redelivery never replaces the stored audio. A failed
-or blank transcription exits with an error and keeps the original; no
-find or matter is created. Successful transcription creates one private
-find; only the person's yes through `finds` makes a matter. A repeated
+or blank transcription exits with status 2 and keeps the original; no
+find or matter is created. By default, successful transcription creates
+one private find; only the person's yes through `finds` makes a matter. A repeated
 delivery of a source that already has a find is a no-op, even if the
 person has answered it. Concurrent deliveries may both call the
 transcription service, but they cannot publish two finds for one source
 in a vault.
+
+For a direct request to the secretary, use \`--transcript-only\` instead.
+It keeps the original in the same way, but returns only the UTF-8
+transcript on standard output and creates no find. Keep this output
+private; the secretary captures it through a pipe, not in the journal.
+This option cannot be combined with \`--chat\`, which is for approved chat
+imports that feed the finds list.
 
 To take back the find, use the owner's usual `undo_last` (after newer
 changes have been undone). This retains the original for retry. To also
@@ -346,13 +354,26 @@ python3 /path/to/bin/current/chats_from_userio.py INVENTED-ID --data /path/to/da
 
 В первом запуске коннектор запоминает текущую позицию, не читая историю.
 Последующие запуски читают только новые события. Для незнакомого чата
-коннектор оставляет один приватный запрос: строку \`read=undecided\` в
-\`exmanager-mcp chats INVENTED-ID --data /path/to/data\`. Событие без
-разрешения пропускается: текст и вложения не запрашиваются и не попадут
-в обработку задним числом после согласия. Решение принимает только сам
-человек командой \`chats\`; прежде чем разрешать чтение, получите согласие
-участников. Чтобы прекратить чтение, задайте \`--read no --category work\`.
-Коннектор не пишет в чаты и не помечает сообщения прочитанными.
+ExManager сразу создаёт одну запись в категории «Новые» и показывает один
+вопрос на личной странице с делами. Пока вы не ответили, повторные события
+и перезапуск не создают новых вопросов. При желании измените категорию и
+нажмите «Да» или «Нет». Ответ сохраняется сразу, без участия модели.
+Прежде чем разрешать чтение, получите согласие участников чата.
+
+До согласия коннектор не запрашивает текст или вложения. Пропущенные
+сообщения не обрабатываются задним числом. В настройках страницы, в разделе
+«Чаты», можно добавить чат, изменить решение или убрать чат по идентификатору.
+После удаления новое сообщение снова вызовет вопрос. Там же можно отменить
+последнее изменение списка; уже отброшенные сообщения не восстанавливаются.
+Чтобы прекратить чтение без повторных вопросов, нажмите «Запретить чтение»,
+а не «Убрать из списка». Команда сервера \`exmanager-mcp chats\` работает с тем
+же списком. Коннектор не пишет в чаты и не помечает сообщения прочитанными.
+
+Для входа на личную страницу нужно отдельное приглашение, выданное
+администратором. Ссылка для подключения ещё одного MCP-приложения не даёт
+доступа к странице и не позволяет ответить вместо владельца. После
+обновления войдите заново с новым приглашением: прежние сессии страницы
+не подходят. Действующие токены MCP продолжают работать.
 
 Нужна версия UserIO с опросом \`events/poll\` для \`message.received\`
 ([UserIO #226](https://github.com/megamen32/universal-userio/pull/226)).
