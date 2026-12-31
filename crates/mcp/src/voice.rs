@@ -1,12 +1,17 @@
 //! Keep an original in its owner's vault before sending it for transcription.
 
 use crate::book::{Book, Edit, Find, FindChange, Refusal};
+pub use crate::files::recordings::Upload;
 use crate::files::{Files, recordings::read_recording};
 use exmanager_core::{Millis, people::PersonId};
 use sha2::{Digest, Sha256};
-use std::path::Path;
 use url::Url;
-use voice_messages::{Settings, transcribe};
+use voice_messages::{Settings, TranscriptionError, transcribe};
+
+pub enum Intake {
+    Found,
+    OriginalKept(TranscriptionError),
+}
 
 fn source_id(source: &str) -> Result<String, Refusal> {
     let valid = !source.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\')
@@ -62,23 +67,24 @@ pub async fn intake(
     files: &Files,
     person: &PersonId,
     source: &str,
-    upload: Option<&Path>,
+    upload: Option<Upload<'_>>,
     settings: &Settings,
-) -> Result<(), Refusal> {
+) -> Result<Intake, Refusal> {
     let id = source_id(source)?;
     let audio = {
         let opened = files.load(person)?;
         let path = opened.keep_recording(&id, source, upload, settings.largest_file)?;
         if has_source(&opened.book, person, source) {
-            return Ok(());
+            return Ok(Intake::Found);
         }
         read_recording(&path, settings.largest_file)?
     };
     // Never hold the book lock while waiting for an external service. The
     // client reports empty responses as errors, so they cannot reach the book.
-    let text = transcribe(settings, &audio, "recording.ogg", None)
-        .await
-        .map_err(|error| Refusal::Invalid(format!("Original kept for retry. {error}")))?;
+    let text = match transcribe(settings, &audio, "recording.ogg", None).await {
+        Ok(text) => text,
+        Err(error) => return Ok(Intake::OriginalKept(error)),
+    };
     let mut opened = files.load(person)?;
     // A concurrent retry may have finished while we were transcribing.
     let edit = transcribed(
@@ -89,7 +95,8 @@ pub async fn intake(
         text,
         chrono::Utc::now().timestamp_millis(),
     );
-    opened.write(&edit)
+    opened.write(&edit)?;
+    Ok(Intake::Found)
 }
 
 #[cfg(test)]

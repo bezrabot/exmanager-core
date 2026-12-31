@@ -1,15 +1,18 @@
 //! Local, trusted ingress; no recording upload route is exposed over HTTP.
 
 use exmanager_core::people::PersonId;
-use exmanager_mcp::{files::Files, voice};
+use exmanager_mcp::{
+    files::Files,
+    voice::{self, Intake, Upload},
+};
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::time::Duration;
 use voice_messages::Settings;
 
 const USAGE: &str = "usage: exmanager-mcp voice-intake PERSON-ID --data FOLDER --source LINK \
-                     [--recording OGG-FILE] --transcription-base URL --model MODEL \
+                     [--recording OGG-FILE|-] --transcription-base URL --model MODEL \
                      --key-file FILE --timeout-seconds N --max-bytes N";
 
 struct Args {
@@ -64,15 +67,28 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Args> {
 pub async fn run(args: impl Iterator<Item = String>) -> io::Result<()> {
     let args = parse(args).ok_or_else(|| io::Error::other(USAGE))?;
     let files = Files::open(&args.data)?;
-    voice::intake(
-        &files,
-        &args.person,
-        &args.source,
-        args.recording.as_deref(),
-        &args.settings,
-    )
-    .await
-    .map_err(|error| io::Error::other(error.to_string()))
+    let mut piped = Vec::new();
+    let upload = match args.recording.as_deref() {
+        Some(path) if path.as_os_str() == "-" => {
+            io::stdin()
+                .lock()
+                .take((args.settings.largest_file as u64).saturating_add(1))
+                .read_to_end(&mut piped)?;
+            Some(Upload::Bytes(&piped))
+        }
+        Some(path) => Some(Upload::File(path)),
+        None => None,
+    };
+    match voice::intake(&files, &args.person, &args.source, upload, &args.settings)
+        .await
+        .map_err(|error| io::Error::other(error.to_string()))?
+    {
+        Intake::Found => Ok(()),
+        Intake::OriginalKept(error) => {
+            eprintln!("Original kept for retry. {error}");
+            std::process::exit(2);
+        }
+    }
 }
 
 #[cfg(test)]
