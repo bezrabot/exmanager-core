@@ -219,10 +219,10 @@ impl Request<'_> {
             return Ok(DENIED.into_response());
         };
         let (session_hash, state): ([u8; 32], PasskeyRegistration) = saved_state(&saved)?;
-        if !self
+        if self
             .oauth
             .web_key(self.headers)
-            .is_some_and(|key| records::id(ENROLL, key.as_bytes()) == session_hash)
+            .is_none_or(|key| records::id(ENROLL, key.as_bytes()) != session_hash)
         {
             return Ok(DENIED.into_response());
         }
