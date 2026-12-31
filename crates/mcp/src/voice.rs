@@ -9,7 +9,7 @@ use url::Url;
 use voice_messages::{Settings, TranscriptionError, transcribe};
 
 pub enum Intake {
-    Found,
+    Done,
     OriginalKept(TranscriptionError),
 }
 
@@ -67,16 +67,23 @@ pub async fn intake(
     files: &Files,
     person: &PersonId,
     source: &str,
+    chat: Option<&str>,
     upload: Option<Upload<'_>>,
     settings: &Settings,
 ) -> Result<Intake, Refusal> {
     let id = source_id(source)?;
     let audio = {
         let opened = files.load(person)?;
-        let path = opened.keep_recording(&id, source, upload, settings.largest_file)?;
-        if has_source(&opened.book, person, source) {
-            return Ok(Intake::Found);
+        if let Some(chat) = chat {
+            let chats = opened.chats()?;
+            if chats.reads(chat) != Some(true) || chats.taken(chat, source) {
+                return Ok(Intake::Done);
+            }
         }
+        if has_source(&opened.book, person, source) {
+            return Ok(Intake::Done);
+        }
+        let path = opened.keep_recording(&id, source, upload, settings.largest_file)?;
         read_recording(&path, settings.largest_file)?
     };
     // Never hold the book lock while waiting for an external service. The
@@ -86,6 +93,15 @@ pub async fn intake(
         Err(error) => return Ok(Intake::OriginalKept(error)),
     };
     let mut opened = files.load(person)?;
+    let chats = if let Some(chat) = chat {
+        let chats = opened.chats()?;
+        if chats.reads(chat) != Some(true) || chats.taken(chat, source) {
+            return Ok(Intake::Done);
+        }
+        Some((chat, chats))
+    } else {
+        None
+    };
     // A concurrent retry may have finished while we were transcribing.
     let edit = transcribed(
         &opened.book,
@@ -96,7 +112,11 @@ pub async fn intake(
         chrono::Utc::now().timestamp_millis(),
     );
     opened.write(&edit)?;
-    Ok(Intake::Found)
+    if let Some((chat, mut chats)) = chats {
+        chats.take(chat, source);
+        opened.keep_chats(&chats)?;
+    }
+    Ok(Intake::Done)
 }
 
 #[cfg(test)]

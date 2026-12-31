@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use voice_messages::Settings;
 
-const USAGE: &str = "usage: exmanager-mcp voice-intake PERSON-ID --data FOLDER --source LINK \
+const USAGE: &str = "usage: exmanager-mcp voice-intake PERSON-ID --data FOLDER --source LINK [--chat ID] \
                      [--recording OGG-FILE|-] --transcription-base URL --model MODEL \
                      --key-file FILE --timeout-seconds N --max-bytes N";
 
@@ -19,6 +19,7 @@ struct Args {
     person: PersonId,
     data: PathBuf,
     source: String,
+    chat: Option<String>,
     recording: Option<PathBuf>,
     settings: Settings,
 }
@@ -32,6 +33,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Args> {
             flag.as_str(),
             "--data"
                 | "--source"
+                | "--chat"
                 | "--recording"
                 | "--transcription-base"
                 | "--model"
@@ -53,6 +55,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Args> {
         person,
         data: flags.remove("--data")?.into(),
         source: flags.remove("--source")?,
+        chat: flags.remove("--chat"),
         recording: flags.remove("--recording").map(PathBuf::from),
         settings: Settings {
             base_address: flags.remove("--transcription-base")?,
@@ -79,11 +82,11 @@ pub async fn run(args: impl Iterator<Item = String>) -> io::Result<()> {
         Some(path) => Some(Upload::File(path)),
         None => None,
     };
-    match voice::intake(&files, &args.person, &args.source, upload, &args.settings)
+    match voice::intake(&files, &args.person, &args.source, args.chat.as_deref(), upload, &args.settings)
         .await
         .map_err(|error| io::Error::other(error.to_string()))?
     {
-        Intake::Found => Ok(()),
+        Intake::Done => Ok(()),
         Intake::OriginalKept(error) => {
             eprintln!("Original kept for retry. {error}");
             std::process::exit(2);

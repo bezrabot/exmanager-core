@@ -51,6 +51,8 @@ The lead is chosen per occasion (a matter and a reason to write), not per person
 6. A find keeps its message, duplicates merge, the person is asked once, a refusal counts for all agents.
 7. An agent that can't subscribe is told in an ordinary answer: "3 finds, ask the person".
 
+*Built*: [review overdue counterparty letters](counterparty-reminders.md) in the watcher's private terminal. ExManager previews but cannot send from MCP. The owner approves each exact letter, and UserIO keeps one durable draft and receipt per occasion.
+
 Limit: in its own chat an outer agent can write past these rules. Only the shared chat is enforced.
 
 ## One MCP server
