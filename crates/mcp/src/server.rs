@@ -21,6 +21,7 @@ use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use std::sync::Arc;
 
 mod args;
+pub(crate) mod memory;
 mod page;
 mod transport;
 
@@ -403,18 +404,15 @@ impl ExManager {
             .await
     }
 
-    #[tool(description = "Find matters by words in their title or source.")]
+    #[tool(
+        description = "Find exact matter matches and, when available, suggest matches by meaning in your private vault."
+    )]
     async fn search(
         &self,
         Parameters(args): Parameters<SearchArgs>,
         Extension(parts): Extension<http::request::Parts>,
     ) -> Result<CallToolResult, ErrorData> {
-        let now = (self.now)();
-        self.read(&parts, move |book, who| {
-            let matters = views::search(book, who, &args.text, now);
-            Ok(serde_json::json!({ "count": matters.len(), "matters": matters }))
-        })
-        .await
+        memory::search(self.files.clone(), &parts, args.text, (self.now)()).await
     }
 
     #[tool(
