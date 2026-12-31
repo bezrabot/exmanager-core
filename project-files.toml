@@ -6,3 +6,8 @@ never = ["var/state", "var/backups", "config/local.env"]
 [clean.ttl]
 "var/log" = "14d"
 ".tmp" = "1d"
+
+[[outside]]
+path = "~/.local/state/exmanager-core/auth"
+why = "the server refuses an authorization folder inside a Git checkout"
+installed_by = "deploy/exmanager.sh install"

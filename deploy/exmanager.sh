@@ -1,5 +1,7 @@
 #!/bin/sh
-# ExManager on its server. Everything lives in this folder; no step needs root.
+# ExManager on its server. Everything lives in this folder, except the authorization
+# folder, which the server refuses inside a Git checkout: it is in
+# ~/.local/state/exmanager-core/auth. No step needs root.
 #   install [COMMIT]   download the release GitHub Actions built for COMMIT (default: the
 #                      newest on main), switch to it, restart, open the public name once
 #   rollback           switch back to the release before the current one and restart
@@ -15,6 +17,7 @@ set -eu
 
 PROJECT=$HOME/agents-projects/exmanager-core
 STATE=$PROJECT/var/state/exmanager
+AUTH=$HOME/.local/state/exmanager-core/auth
 SETTINGS=$PROJECT/config/local.env
 BIN=$PROJECT/bin/current/exmanager-mcp
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
@@ -65,7 +68,7 @@ release() {  # COMMIT: bin/releases/<its first 12 signs>, downloaded and tried u
 
 install_cmd() {
     settings
-    install -d -m 700 "$STATE/data" "$STATE/auth" "$PROJECT/var/backups"
+    install -d -m 700 "$STATE/data" "$AUTH" "$PROJECT/var/backups"
     install -d "$PROJECT/var/log" "$PROJECT/bin/releases" "$PROJECT/.tmp"
     commit=${1:-}
     [ -n "$commit" ] || commit=$(gh run list -R "$(repo)" --workflow release.yml --branch main --status success \
@@ -111,13 +114,13 @@ backup_cmd() {
 
 invite_cmd() {
     settings
-    "$BIN" invite "$1" --auth-dir "$STATE/auth" --issuer "$EXMANAGER_ISSUER"
+    "$BIN" invite "$1" --auth-dir "$AUTH" --issuer "$EXMANAGER_ISSUER"
     install -d -m 700 "$STATE/data/private/$1" "$STATE/data/private/$1/matters" "$STATE/data/private/$1/finds"
 }
 
 revoke_cmd() {
     settings
-    "$BIN" revoke "$1" --auth-dir "$STATE/auth" --issuer "$EXMANAGER_ISSUER"
+    "$BIN" revoke "$1" --auth-dir "$AUTH" --issuer "$EXMANAGER_ISSUER"
 }
 
 check_cmd() {

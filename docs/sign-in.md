@@ -99,10 +99,11 @@ transactional hash storage, and MCP discovery as adapters.
 
 `deploy/exmanager.sh` keeps one ExManager in the project folder of an
 ordinary user, as a user service without root: matters in
-`var/state/exmanager/data`, invitations and tokens in
-`var/state/exmanager/auth`, both `0700`. The binary comes from the
-Release workflow of GitHub Actions, named after its commit; nothing is
-compiled on the server.
+`var/state/exmanager/data`. Invitations and tokens are in
+`~/.local/state/exmanager-core/auth`, because the server refuses an
+authorization folder inside a Git checkout; both folders are `0700`. The
+binary comes from the Release workflow of GitHub Actions, named after its
+commit; nothing is compiled on the server.
 
 ```sh
 EXMANAGER_ISSUER=https://NAME deploy/exmanager.sh install   # the first time
