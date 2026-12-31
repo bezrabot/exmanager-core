@@ -67,6 +67,24 @@ fn suggestions(
     })
 }
 
+// Preview only the promise itself, never its source, project path or other parties.
+fn outside_draft(
+    matter: &exmanager_core::matters::Matter,
+    say: &Say,
+    now: Millis,
+) -> Option<Value> {
+    (say.kind == Kind::Ask && say.due.is_some_and(|due| due < now)).then(|| {
+        json!({
+            "id": say.occasion.matter, "reason": say.occasion.reason, "to": say.to,
+            "confirm_by": say.confirm_by, "due": say.due,
+            "text": format!(
+                "Здравствуйте! Напоминаю о нашей договорённости: «{}». Срок уже прошёл. Подскажите, пожалуйста, когда можно ожидать результат? Спасибо!",
+                matter.title
+            ),
+        })
+    })
+}
+
 // The standing itself is the durable in-app message. There is no separate
 // delivery write that could succeed while recording the send fails.
 fn inbox(book: &Book, person: &PersonId, records: Vec<RecordedOccasion>) -> Value {
@@ -117,6 +135,30 @@ impl Opened<'_> {
             self.warnings.push(SET_ASIDE_NOTICE.into());
         }
         Ok(records.value)
+    }
+
+    pub(crate) fn counterparty_drafts(
+        &mut self,
+        agent: &AgentId,
+        now: Millis,
+    ) -> Result<Value, Refusal> {
+        let mut records = self.reminder_records()?;
+        // A restarted sender can read back its own claim; everybody else's
+        // live claims and all completed sends still suppress the draft.
+        records.retain(|record| {
+            !(record.occasion.reason.starts_with("ask:")
+                && matches!(&record.standing, Standing::Claimed { by, .. } if by == agent))
+        });
+        let rules = self.preferences()?.reminder_rules();
+        let mut drafts = vec![];
+        for say in suggestions(&self.book, self.person, records, now, rules) {
+            if say.confirm_by.as_ref() == Some(self.person) {
+                let matter =
+                    crate::book::find_visible(&self.book, self.person, &say.occasion.matter.0)?;
+                drafts.extend(outside_draft(matter, &say, now));
+            }
+        }
+        Ok(json!({"person": self.person, "drafts": drafts}))
     }
 
     pub(crate) fn reminders(
@@ -200,6 +242,27 @@ mod tests {
     use exmanager_core::occasions::Occasion;
     use exmanager_core::say::Kind;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_draft_needs_a_past_deadline_and_only_mentions_the_promise() {
+        let matter = crate::book::tests::matter("invented", "invented-owner", None);
+        let mut say = Say {
+            occasion: Occasion {
+                matter: matter.id.clone(),
+                reason: "ask:1970-01-01".into(),
+            },
+            to: PersonId("invented-outsider".into()),
+            kind: Kind::Ask,
+            confirm_by: Some(matter.watcher.clone()),
+            due: Some(5),
+        };
+        assert!(outside_draft(&matter, &say, 5).is_none());
+        let draft = outside_draft(&matter, &say, 6).unwrap();
+        assert!(draft["text"].as_str().unwrap().contains(&matter.title));
+        assert_eq!(draft["confirm_by"], "invented-owner");
+        say.kind = Kind::Overdue;
+        assert!(outside_draft(&matter, &say, 6).is_none());
+    }
 
     #[test]
     fn only_the_watchers_matters_and_todays_said_records_count() {
