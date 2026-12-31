@@ -79,6 +79,34 @@ their approved chat messages.
    `systemctl --user start exmanager-core-inner-loop@INVENTED-ID.service`.
    The journal reports counts without message contents.
 
+## Private morning preview for an invented person
+
+The preview is off unless `morning-test.json` exists in the dedicated
+invented person's private FastAgent home (mode `0700`). Sign in to MCP
+as that invented person, using an isolated data root. Example settings:
+
+```json
+{"person": "invented-orbit", "timezone": "Europe/Moscow"}
+```
+
+The person ID must start with `invented-`; the time zone is an IANA
+name. The existing timer checks the preview on passes between 06:00
+and 10:00 local time (end exclusive). Missed mornings are not backfilled.
+The pass reads `list_matters` over MCP and only considers current open
+matters watched by the configured person. It picks one focus, prioritizes
+due and overdue matters, distinguishes work that is waiting, and may
+name one undated matter to leave for later. Previous notes help vary the
+focus and phrasing. If there are no open matters or the proposed note
+would repeat one already delivered, the preview stays silent.
+
+Delivery is one local file `morning-test-inbox/YYYY-MM-DD.json` in that
+home. Read its `text` field there. It is not the regular reminder inbox
+and is not sent to a chat, a model provider, or the service journal.
+Concurrent runs and retries cannot overwrite a delivered date. To
+disable the preview, remove `morning-test.json`; the normal loop still
+runs. Remove or move the private inbox to undo the preview files.
+Do not enable it for real accounts or connect this inbox to a real chat.
+
 ## Disable or replace
 
 For external-agent-only mode, stop both the schedule and any active pass:
