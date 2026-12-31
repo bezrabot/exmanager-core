@@ -4,7 +4,7 @@
 
 mod wait_cycles;
 
-use crate::book::{Book, Find, Refusal, find_visible, waiting_finds};
+use crate::book::{Book, Find, Holding, Refusal, find_visible, holding, waiting_finds};
 use exmanager_core::Millis;
 use exmanager_core::matters::{Matter, MatterId, Party, State, Wait, may_see};
 use exmanager_core::people::{GroupId, PersonId};
@@ -159,6 +159,19 @@ pub struct Filter {
     pub within: Option<String>,
     /// Closed ones too.
     pub all_states: bool,
+    /// `Mine`: only what the caller does; `Free`: only what nobody else holds.
+    pub held: Option<Holding>,
+}
+
+/// `mine` or `free` for the [`Filter::held`] field.
+pub fn parse_held(text: &str) -> Result<Holding, Refusal> {
+    match text {
+        "mine" => Ok(Holding::Mine),
+        "free" => Ok(Holding::Free),
+        other => Err(Refusal::Invalid(format!(
+            "held {other} is not one of mine, free"
+        ))),
+    }
 }
 
 pub fn list(
@@ -174,6 +187,15 @@ pub fn list(
     Ok(visible(book, caller)
         .filter(|m| within.is_none() || m.within == within)
         .filter(|m| filter.all_states || m.state == State::Open)
+        .filter(|m| {
+            filter.held.as_ref().is_none_or(|held| match held {
+                // `free` also shows what the caller holds: nobody else holds it.
+                Holding::Mine => holding(m, caller) == Holding::Mine,
+                Holding::Free => !matches!(holding(m, caller), Holding::Theirs(_)),
+                // `theirs` is never parsed from a request; nothing to show.
+                Holding::Theirs(_) => false,
+            })
+        })
         .map(|m| view(book, caller, m, now))
         .collect())
 }
@@ -373,6 +395,35 @@ mod tests {
         book.matters[3].waits_for.clear();
         book.matters[3].state = State::Done;
         assert!(!startable(&book, &anna, &book.matters[3], 42));
+    }
+
+    #[test]
+    fn the_held_filter_shows_what_one_holds_and_what_is_free() {
+        let mut book = two_people();
+        // Boris holds the shared matter now.
+        book.matters[3].doer = Party::Person(person("boris"));
+        let held = |who: &str, held: Holding| {
+            list(
+                &book,
+                &person(who),
+                &Filter {
+                    held: Some(held),
+                    ..Filter::default()
+                },
+                0,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<String>>()
+        };
+        assert_eq!(held("boris", Holding::Mine), ["b-top", "shared"]);
+        assert_eq!(held("boris", Holding::Free), ["b-top", "shared"]);
+        assert_eq!(held("anna", Holding::Mine), ["a-top", "a-sub"]);
+        assert_eq!(held("anna", Holding::Free), ["a-top", "a-sub"]);
+        assert_eq!(parse_held("mine"), Ok(Holding::Mine));
+        assert_eq!(parse_held("free"), Ok(Holding::Free));
+        assert!(parse_held("theirs").is_err());
     }
 
     #[test]

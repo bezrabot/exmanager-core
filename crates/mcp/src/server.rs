@@ -162,12 +162,13 @@ impl ExManager {
         Parameters(args): Parameters<ListArgs>,
         Extension(parts): Extension<http::request::Parts>,
     ) -> Result<CallToolResult, ErrorData> {
-        let filter = Filter {
-            within: args.within,
-            all_states: args.all_states,
-        };
         let now = (self.now)();
         self.read(&parts, move |book, who| {
+            let filter = Filter {
+                within: args.within,
+                all_states: args.all_states,
+                held: args.held.as_deref().map(views::parse_held).transpose()?,
+            };
             let matters = views::list(book, who, &filter, now)?;
             Ok(serde_json::json!({ "person": who.0, "count": matters.len(), "matters": matters }))
         })
@@ -248,6 +249,20 @@ impl ExManager {
             let expected = args.if_revision.clone();
             let edit = opened.change_matter(&id, expected.as_deref(), change(args)?)?;
             Ok(write_answer(opened, who, edit, now))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Take a matter you see so you do it (it fails while another person holds it), release what you hold back to whoever needs it, or, as its watcher, hand it to a person who sees it."
+    )]
+    async fn take_matter(
+        &self,
+        Parameters(args): Parameters<TakeArgs>,
+        Extension(parts): Extension<http::request::Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.write(&parts, move |book, who| {
+            book::take(book, who, &args.id, args.action()?)
         })
         .await
     }
