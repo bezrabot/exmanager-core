@@ -42,9 +42,11 @@ pub(super) fn login(error: Option<&str>) -> String {
     let error = error.map_or_else(String::new, |text| {
         format!("<p role=alert>{}</p>", escape(text))
     });
+    let credentials = crate::oauth::account::SIGN_IN;
     document(&format!(
         r#"<h1>Вход в ExManager</h1><section class="panel narrow">
-<p>Вставьте личную ссылку-приглашение. Она действует только один раз.</p>{error}
+{credentials}
+<p>Для первого входа или восстановления доступа вставьте личную ссылку-приглашение. Она действует только один раз.</p>{error}
 <form method=post action="/page/sign-in">
 <label>Ссылка-приглашение <input type=password name=invitation required maxlength=2048 autocomplete=off></label>
 <button type=submit>Войти</button></form></section>"#
@@ -105,7 +107,7 @@ fn time(minute: u32) -> String {
     format!("{:02}:{:02}", minute / 60, minute % 60)
 }
 
-const ACCOUNT: &str = r#"<div class=account><form method=post action="/page/undo"><button class=quiet>Отменить последнее изменение</button></form><form method=post action="/page/sign-out"><button class=quiet>Выйти</button></form></div>"#;
+const ACCOUNT: &str = r#"<div class=account><a href="/account">Способы входа</a><form method=post action="/page/undo"><button class=quiet>Отменить последнее изменение</button></form><form method=post action="/page/sign-out"><button class=quiet>Выйти</button></form></div>"#;
 
 pub(super) fn settings(preferences: Option<&Preferences>) -> String {
     let Some(p) = preferences else {

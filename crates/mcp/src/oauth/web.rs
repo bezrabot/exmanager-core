@@ -3,6 +3,7 @@
 use super::{OAuth, browser, now, secret, store::Store, store_result, valid_secret};
 use exmanager_core::people::PersonId;
 use http::{HeaderMap, HeaderValue, header};
+use rusqlite::Connection;
 use std::io;
 
 const LIFETIME: i64 = 30 * 24 * 60 * 60;
@@ -30,13 +31,17 @@ fn cookie(secure: bool, key: Option<&str>) -> HeaderValue {
 }
 
 fn session_key(secure: bool, headers: &HeaderMap) -> Option<&str> {
+    browser_key(name(secure), headers)
+}
+
+pub(super) fn browser_key<'a>(name: &str, headers: &'a HeaderMap) -> Option<&'a str> {
     let mut matches = headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|line| line.to_str().ok())
         .flat_map(|line| line.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .filter_map(|(key, value)| (key == name(secure)).then_some(value));
+        .filter_map(|(key, value)| (key == name).then_some(value));
     let first = matches.next().filter(|value| valid_secret(value))?;
     matches.next().is_none().then_some(first)
 }
@@ -57,31 +62,57 @@ impl OAuth {
         else {
             return Ok(None);
         };
-        let secure = self.issuer().starts_with("https://");
-        let previous = session_key(secure, headers);
         let token = secret()?;
         let now = now();
         store_result(self.0.store.write(now, |tx| {
             let Some(person) = Store::consume_invitation(tx, invite, now)? else {
                 return Ok(None);
             };
-            Store::issue_web(tx, &token, &person, now + LIFETIME)?;
-            if let Some(previous) = previous {
-                Store::end_web(tx, previous)?;
-            }
-            Ok(Some(cookie(secure, Some(&token))))
+            self.start_web(tx, headers, &token, &person, now).map(Some)
         }))
     }
 
+    pub(super) fn start_web(
+        &self,
+        conn: &Connection,
+        headers: &HeaderMap,
+        token: &str,
+        person: &str,
+        now: i64,
+    ) -> rusqlite::Result<HeaderValue> {
+        let secure = self.issuer().starts_with("https://");
+        Store::issue_web(conn, token, person, now + LIFETIME)?;
+        if let Some(previous) = session_key(secure, headers) {
+            Store::end_web(conn, previous)?;
+        }
+        Ok(cookie(secure, Some(token)))
+    }
+
+    pub(super) fn web_key<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+        session_key(self.issuer().starts_with("https://"), headers)
+    }
+
+    pub(super) fn web_owner(
+        &self,
+        conn: &Connection,
+        headers: &HeaderMap,
+        now: i64,
+    ) -> rusqlite::Result<Option<String>> {
+        match self.web_key(headers) {
+            Some(key) => Store::owner(conn, key, KIND, now),
+            None => Ok(None),
+        }
+    }
+
     pub(crate) fn web_person(&self, headers: &HeaderMap) -> io::Result<Option<PersonId>> {
-        let Some(key) = session_key(self.issuer().starts_with("https://"), headers) else {
+        if self.web_key(headers).is_none() {
             return Ok(None);
-        };
+        }
         store_result(
             self.0
                 .store
                 .connection()
-                .and_then(|conn| Store::owner(&conn, key, KIND, now())),
+                .and_then(|conn| self.web_owner(&conn, headers, now())),
         )
         .map(|person| person.map(PersonId))
     }

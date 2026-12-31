@@ -21,7 +21,7 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 16. 30 December 2026: Add a small settings form to the web page.
 
 17. 31 December 2026: Run the inner loop and deliver the morning message through the owner's existing UserIO Telegram connection; install and roll back its user units with the ExManager deploy script.
- 
+
 18. 31 December 2026: After the first invitation, let people sign in to the web page and authorize additional MCP clients with a passkey (such as Touch ID), or with an optional password, without asking for another link. Keep invitations for first entry and recovery, limit password attempts, and remove both credentials on revocation.
 
 ## Proposals of agents

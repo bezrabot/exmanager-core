@@ -78,8 +78,8 @@ the old credentials stay unusable. There is no token-file option.
   fetch the document rather than using an old callback list.
 - The later public edge must use one HTTPS origin as `--issuer`, route
   `/mcp`, both well-known metadata paths, `/authorize`, `/register`,
-  `/token`, `/signin`, `/signin.js`, `/`, `/page.css` and `/page/*` to the
-  same loopback server, and
+  `/token`, `/signin`, `/signin.js`, `/`, `/page.css`, `/page/*`, `/account`,
+  `/account.js` and `/account/*` to the same loopback server, and
   preserve the browser's `Origin`, the request's `Host` (`/mcp` answers only
   to the issuer's name and to loopback names) and the OAuth headers. The
   server allows up to 20 public registrations still awaiting a first
@@ -99,6 +99,44 @@ client secrets. The server doesn't log them. The authorization logic uses
 [`oxide-auth` 0.6.1](https://docs.rs/oxide-auth/0.6.1/oxide_auth/) for
 the grant, PKCE and refresh flows, with ExManager's invitation,
 transactional hash storage, and MCP discovery as adapters.
+
+## Ключ доступа и пароль
+
+Откройте одноразовое приглашение и войдите в дела. Если сначала
+подключили MCP по приглашению, откройте страницу дел в том же браузере:
+приглашение уже создало веб-сеанс. В настройках выберите «Способы входа».
+Запомните показанное имя для входа и добавьте ключ доступа. Браузер может
+предложить Touch ID, распознавание лица или код устройства. Можно добавить
+до десяти ключей и по желанию задать пароль длиной от 12 символов.
+
+В следующий раз введите это имя и используйте ключ доступа или пароль.
+Они работают и на странице дел, и на экране подключения MCP. На экране
+MCP проверьте имя приложения и отдельно разрешите ему доступ. В том же
+браузере можно использовать действующий веб-сеанс; в другом войдите с
+ключом или паролем. Новая ссылка для каждого приложения не нужна.
+
+Если вы потеряли доступ, попросите администратора о новом одноразовом
+приглашении. При потере устройства сначала попросите отозвать доступ:
+отзыв удаляет все ключи доступа и пароль и завершает веб-сеансы и
+подключения MCP. По новому приглашению можно настроить способы входа заново.
+
+WebAuthn uses the configured HTTPS origin (or `http://localhost` for local
+testing) and a recent browser with WebAuthn JSON support. Challenges are
+single-use and expire after two minutes. Passwords are stored as salted
+Argon2id hashes. The shared SQLite ledger allows five password attempts
+per sign-in ID and thirty across the server in a sixty-second window.
+The limits affect only password sign-in, not passkeys or invitations.
+Rolling back the binary disables those sign-in methods, but revoking an
+account with the previous binary still removes its credentials.
+
+An installed candidate can be checked with a disposable person, without
+touching an existing account. With Python Playwright and Chromium
+available, pipe that person's invitation to
+`python3 deploy/test-passkey.py ISSUER PERSON-ID deploy/exmanager.sh revoke PERSON-ID`.
+Set `CHROMIUM` to an installed Chromium executable if needed. The test
+consumes the invitation, saves a virtual passkey and an optional password,
+checks web sign-in and MCP authorization without another link, and then
+revokes the disposable person. Remove the test vault afterward.
 
 ## On a server
 
@@ -138,7 +176,7 @@ and restore `auth.sqlite3` as `oauth.sqlite3` (mode `0600`) in a fresh
 auth directory (mode `0700`). Keep the same issuer. Before reopening
 access, reapply any revocations made since the snapshot and replace
 affected invitations: restoring the database also restores its view of
-which credentials had been used or revoked.
+which credentials had been used or revoked, including saved passkeys and passwords.
 
 ### Private vaults
 
@@ -180,7 +218,8 @@ not built.
   removed hold plain text too.
 - `close PERSON-ID`: unmounts, forgets the key and removes the mount
   point, so the server refuses that person. `open` mounts it again.
-- `revoke` ends the person's tokens; it does not close or delete the vault.
+- `revoke` ends web sessions and MCP grants and removes passkeys and the password;
+  it does not close or delete the vault.
 
 A backup copies the ciphertext (`vault/` beside the data folders), never
 the plain text of an open vault: open vaults are mounts and the copy stays
