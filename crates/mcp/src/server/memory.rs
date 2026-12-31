@@ -4,6 +4,7 @@ use super::{answer, caller};
 use crate::book::Refusal;
 use crate::files::Files;
 use crate::views::{self, MatterView};
+use exmanager_core::Millis;
 use rmcp::{ErrorData, model::CallToolResult};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -29,14 +30,27 @@ pub(super) async fn search(
     files: Files,
     parts: &http::request::Parts,
     text: String,
+    now: Millis,
 ) -> Result<CallToolResult, ErrorData> {
     let who = caller(parts)?;
     let query = text.trim().to_owned();
+    let run_workers = !query.is_empty();
     let snapshot = tokio::task::spawn_blocking(move || -> Result<_, Refusal> {
         let mut opened = files.load(&who)?;
-        let exact = views::search(&opened.book, &who, &text);
-        let vault = opened.vault().ok().map(Path::to_owned);
-        let current = opened.memory_candidates();
+        let exact = views::search(&opened.book, &who, &text, now);
+        let vault = opened
+            .vault()
+            .ok()
+            .filter(|vault| {
+                std::fs::symlink_metadata(vault.join(".memory-search"))
+                    .is_ok_and(|marker| marker.is_file())
+            })
+            .map(Path::to_owned);
+        let current = if run_workers && vault.is_some() {
+            opened.memory_candidates(now)
+        } else {
+            BTreeMap::new()
+        };
         opened.report_set_aside();
         Ok((
             vault,
@@ -52,8 +66,9 @@ pub(super) async fn search(
         Ok(snapshot) => snapshot,
         Err(error) => return Ok(answer(Err(error), None, vec![])),
     };
+    let enabled = vault.is_some();
     let (paths, proposed) = match vault {
-        Some(vault) if !query.is_empty() => {
+        Some(vault) if run_workers => {
             let docs: Vec<_> = current
                 .values()
                 .map(|candidate| &candidate.document)
@@ -63,7 +78,7 @@ pub(super) async fn search(
         _ => (None, None),
     };
     Ok(answer(
-        Ok(reply(exact, &current, &query, paths, proposed)),
+        Ok(reply(exact, &current, &query, enabled, paths, proposed)),
         hint,
         warnings,
     ))
@@ -73,6 +88,7 @@ fn reply(
     mut exact: Vec<MatterView>,
     current: &BTreeMap<String, Candidate>,
     query: &str,
+    enabled: bool,
     paths: Option<Vec<PathBuf>>,
     proposed: Option<Vec<String>>,
 ) -> Value {
@@ -104,18 +120,19 @@ fn reply(
         }
     }
     let mut warnings = vec![];
-    if !query.is_empty() && !meaning_available {
+    if enabled && !query.is_empty() && !meaning_available {
         warnings.push("The meaning search is unavailable. Showing exact matches only.");
     }
-    if !query.is_empty() && !grep_available {
+    if enabled && !query.is_empty() && !grep_available {
         warnings.push(
             "GrepMesh is unavailable or incomplete. Exact title and source matches still work.",
         );
     }
-    let status = |available| match (query.is_empty(), available) {
-        (true, _) => "not_run",
-        (false, true) => "available",
-        (false, false) => "unavailable",
+    let status = |available| match (query.is_empty(), enabled, available) {
+        (true, _, _) => "not_run",
+        (false, false, _) => "disabled",
+        (false, true, true) => "available",
+        (false, true, false) => "unavailable",
     };
     json!({
         "count": exact.len(), "matters": exact, "meaning_matches": meaning_ids,
@@ -255,7 +272,7 @@ mod tests {
                     id: id.into(),
                     text: text.into(),
                 },
-                view: views::view(&Book::default(), &person, &matter),
+                view: views::view(&Book::default(), &person, &matter, 0),
             }
         };
         let current = BTreeMap::from([
@@ -267,6 +284,7 @@ mod tests {
             vec![current["a"].view.clone()],
             &current,
             "literal",
+            true,
             Some(vec!["/vault/b.md".into(), "/vault/c.md".into()]),
             Some(vec!["missing".into(), "c".into(), "a".into(), "c".into()]),
         );
@@ -279,7 +297,7 @@ mod tests {
         assert_eq!(ids, [&json!("a"), &json!("b"), &json!("c")]);
         assert_eq!(answer["meaning_matches"], json!(["c"]));
         assert_eq!(
-            reply(vec![], &current, "", None, None)["meaning_search"],
+            reply(vec![], &current, "", true, None, None)["meaning_search"],
             "not_run"
         );
     }

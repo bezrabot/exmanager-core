@@ -7,6 +7,16 @@ async fn meaning_is_private_and_exact_survives_when_its_worker_stops() {
     let dir = tempfile::tempdir().unwrap();
     let files = seed(dir.path());
     let vault = dir.path().join("private/anna");
+    let (url, stop, _) = start_files(files).await;
+    let mut anna = Client::connect(&url, ANNA_TOKEN, Protocol::New).await;
+    let (result, error, _) = anna.tool("search", json!({"text":"gift plan"})).await;
+    assert!(!error);
+    assert_eq!(ids(&result), BTreeSet::from(["anna-secret-top".to_owned()]));
+    assert_eq!(result["meaning_search"], "disabled");
+    assert_eq!(result["grepmesh"], "disabled");
+    assert_eq!(result["warnings"], json!([]));
+
+    std::fs::write(vault.join(".memory-search"), "").unwrap();
     let listener = UnixListener::bind(vault.join("m.sock")).unwrap();
     let worker = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -39,14 +49,13 @@ async fn meaning_is_private_and_exact_survives_when_its_worker_stops() {
         )
         .unwrap();
     });
-    let (url, stop, _) = start_files(files).await;
-    let mut anna = Client::connect(&url, ANNA_TOKEN, Protocol::New).await;
     let (result, error, _) = anna.tool("search", json!({"text":"present"})).await;
     assert!(!error);
     assert_eq!(result["meaning_search"], "available");
     assert_eq!(result["count"], 1);
     assert_eq!(ids(&result), BTreeSet::from(["anna-secret-top".to_owned()]));
     worker.join().unwrap();
+    std::fs::remove_file(vault.join("m.sock")).unwrap();
 
     let (result, error, _) = anna.tool("search", json!({"text":"gift plan"})).await;
     assert!(!error);
@@ -91,6 +100,7 @@ async fn score_thirty_questions() {
     let matters = vault.join("matters");
     std::fs::create_dir_all(&matters).unwrap();
     std::fs::create_dir(vault.join("finds")).unwrap();
+    std::fs::write(vault.join(".memory-search"), "").unwrap();
     let mut cases = vec![];
     for line in include_str!("memory.tsv").lines() {
         let row: Vec<_> = line.split('\t').collect();

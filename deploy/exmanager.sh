@@ -5,7 +5,9 @@
 #   install [COMMIT]   download the release GitHub Actions built for COMMIT (default: the
 #                      newest on main), switch to it, restart, open the public name once
 #   rollback           switch back to the release before the current one and restart
-#   backup             copy the data folder to var/backups; the timer does this daily
+#   auto               what the minute timer runs: install the newest green main; roll it
+#                      back when the public page or /mcp does not answer, and skip it after
+#   backup             copy data and a SQLite-consistent auth snapshot to var/backups
 #   invite PERSON-ID   print the person's invitation link and prepare their private folder
 #   revoke PERSON-ID   end the person's access at once
 #   check [SSH-HOST]   an invented person signs in through the public name, adds a matter,
@@ -67,13 +69,57 @@ release() {  # COMMIT: bin/releases/<its first 12 signs>, downloaded and tried u
     fi
 }
 
+newest() {  # the newest commit on main whose Release run succeeded
+    gh run list -R "$(repo)" --workflow release.yml --branch main --status success \
+        --limit 1 --json headSha --jq '.[0].headSha // empty'
+}
+skip() {  # RELEASE: the timer must not bring it back
+    install -d "$PROJECT/.tmp"
+    echo "${1#releases/}" >> "$PROJECT/.tmp/auto.skip"
+}
+status() { curl -s -o /dev/null -m 10 -w '%{http_code}' "$@" || true; }
+healthy() {  # the public page answers, and /mcp asks an unknown caller to sign in
+    for _ in 1 2 3 4 5; do
+        [ "$(status "$EXMANAGER_ISSUER/")" = 200 ] \
+            && [ "$(status -X POST "$EXMANAGER_ISSUER/mcp")" = 401 ] && return 0
+        sleep "${EXMANAGER_HEALTH_PAUSE:-3}"
+    done
+    return 1
+}
+
+auto_cmd() {
+    settings
+    install -d "$PROJECT/.tmp"
+    exec 8>"$PROJECT/.tmp/auto.lock"
+    flock -n 8 || return 0
+    commit=$(newest)
+    [ -n "$commit" ] || return 0
+    short=$(printf %.12s "$commit")
+    old=$(reads current)
+    before=$(reads previous)
+    [ "$old" != "releases/$short" ] || return 0
+    if grep -qx "$short" "$PROJECT/.tmp/auto.skip" 2> /dev/null; then return 0; fi
+    # the units and this script come from the checkout: bring it to the same main
+    git -C "$PROJECT" pull -q --ff-only origin main || say "the checkout was not updated"
+    if sh "$PROJECT/deploy/exmanager.sh" install "$commit" && healthy; then
+        say "installed $short"
+        return 0
+    fi
+    skip "$short"
+    if [ "$(reads current)" != "$old" ]; then
+        link current "$old"
+        [ -z "$before" ] || link previous "$before"
+        restart
+    fi
+    die "$short did not answer and was taken back; running $old"
+}
+
 install_cmd() {
     settings
     install -d -m 700 "$STATE/data" "$AUTH" "$PROJECT/var/backups"
     install -d "$PROJECT/var/log" "$PROJECT/bin/releases" "$PROJECT/.tmp"
     commit=${1:-}
-    [ -n "$commit" ] || commit=$(gh run list -R "$(repo)" --workflow release.yml --branch main --status success \
-        --limit 1 --json headSha --jq '.[0].headSha')
+    [ -n "$commit" ] || commit=$(newest)
     [ -n "$commit" ] || die "no successful Release run on main yet; see GitHub Actions"
     release "$commit"
     old=$(reads current)
@@ -82,7 +128,8 @@ install_cmd() {
         [ -n "$old" ] && link previous "$old"
         link current "$new"
     fi
-    for unit in exmanager-core-mcp.service exmanager-core-backup.service exmanager-core-backup.timer; do
+    for unit in exmanager-core-mcp.service exmanager-core-backup.service exmanager-core-backup.timer \
+        exmanager-core-auto.service exmanager-core-auto.timer; do
         [ -e "$HOME/.config/systemd/user/$unit" ] || systemctl --user link "$PROJECT/deploy/$unit"
         [ "$(readlink -f "$HOME/.config/systemd/user/$unit")" = "$PROJECT/deploy/$unit" ] \
             || die "another $unit is installed in ~/.config/systemd/user; it was left alone"
@@ -91,6 +138,7 @@ install_cmd() {
     systemctl --user enable exmanager-core-mcp.service exmanager-core-backup.timer
     restart
     systemctl --user start exmanager-core-backup.timer
+    systemctl --user enable --now exmanager-core-auto.timer
     name=${EXMANAGER_ISSUER#https://}
     publish list | grep -q "^https://$name\." || publish "$name" "$EXMANAGER_PORT" --path /signin
     say "running $commit at $EXMANAGER_ISSUER/mcp"
@@ -102,18 +150,42 @@ rollback_cmd() {
     [ -n "$old" ] && [ "$old" != "$cur" ] || die "nothing to roll back to: $cur is the only release"
     link current "$old"
     link previous "$cur"
+    skip "$cur"
     restart
     say "running $old again; one more rollback returns to $cur"
 }
 
-backup_cmd() {
+backup_cmd() (
+    umask 077
     root=$PROJECT/var/backups/exmanager
     install -d -m 700 "$root"
+    exec 9>"$root/.lock"
+    flock 9
     today=$root/$(date +%F)
-    rm -rf "$today"
-    cp -a "$STATE/data" "$today"
-    for old in $(ls "$root" | sort | head -n -7); do rm -rf "$root/$old"; done
-}
+    if [ ! -f "$today/auth.sqlite3" ]; then
+        stage=$(mktemp -d "$root/.stage.XXXXXX")
+        trap 'rm -rf "$stage"' EXIT
+        if [ ! -d "$today" ]; then
+            cp -a "$STATE/data/." "$stage/"
+            chmod 700 "$stage"
+        fi
+        # The read-only source must exist; SQLite copies a consistent view of
+        # the live database, including committed changes in the WAL.
+        (cd "$stage" && sqlite3 -readonly "$AUTH/oauth.sqlite3" \
+            ".timeout 10000" ".backup auth.sqlite3")
+        chmod 600 "$stage/auth.sqlite3"
+        if [ -d "$today" ]; then
+            # Upgrade a legacy data-only snapshot without touching its data.
+            mv -T "$stage/auth.sqlite3" "$today/auth.sqlite3"
+        else
+            mv -T "$stage" "$today"
+        fi
+    fi
+    for old in $(find "$root" -mindepth 1 -maxdepth 1 -type d \
+        -name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' -printf '%f\n' | sort | head -n -7); do
+        rm -rf "$root/$old"
+    done
+)
 
 invite_cmd() {
     settings
@@ -152,9 +224,10 @@ check_cmd() {
 case "${1:-}" in
     install) install_cmd "${2:-}" ;;
     rollback) rollback_cmd ;;
+    auto) auto_cmd ;;
     backup) backup_cmd ;;
     invite) [ -n "${2:-}" ] || die "give the person ID"; invite_cmd "$2" ;;
     revoke) [ -n "${2:-}" ] || die "give the person ID"; revoke_cmd "$2" ;;
     check) check_cmd "${2:-}" ;;
-    *) die "install [COMMIT] | rollback | backup | invite PERSON-ID | revoke PERSON-ID | check [SSH-HOST]" ;;
+    *) die "install [COMMIT] | rollback | auto | backup | invite PERSON-ID | revoke PERSON-ID | check [SSH-HOST]" ;;
 esac

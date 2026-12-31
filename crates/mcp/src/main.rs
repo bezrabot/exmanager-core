@@ -2,6 +2,7 @@
 
 mod voice_cli;
 
+mod meeting_cli;
 mod messages_cli;
 
 use exmanager_core::people::PersonId;
@@ -13,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 const USAGE: &str = "usage: exmanager-mcp serve --data FOLDER [--port N] [--cimd HTTPS-URL] | \
                      invite PERSON-ID [--ttl SECONDS] | revoke PERSON-ID; \
                      all require --auth-dir DIR --issuer ORIGIN. For chats and messages: exmanager-mcp chats | \
-                     message-intake. For recordings: exmanager-mcp voice-intake";
+                     message-intake. For recordings and meetings: exmanager-mcp voice-intake | meeting-intake";
 
 enum Command {
     Serve,
@@ -84,6 +85,13 @@ async fn main() -> io::Result<()> {
     if args.peek().is_some_and(|command| command == "chats") {
         args.next();
         return messages_cli::chats(args);
+    }
+    if args
+        .peek()
+        .is_some_and(|command| command == "meeting-intake")
+    {
+        args.next();
+        return meeting_cli::run(args).await;
     }
     if args.peek().is_some_and(|command| command == "voice-intake") {
         args.next();

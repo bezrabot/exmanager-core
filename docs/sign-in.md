@@ -78,12 +78,16 @@ the old credentials stay unusable. There is no token-file option.
   fetch the document rather than using an old callback list.
 - The later public edge must use one HTTPS origin as `--issuer`, route
   `/mcp`, both well-known metadata paths, `/authorize`, `/register`,
-  `/token`, `/signin` and `/signin.js` to the same loopback server, and
+  `/token`, `/signin`, `/signin.js`, `/`, `/page.css` and `/page/*` to the
+  same loopback server, and
   preserve the browser's `Origin`, the request's `Host` (`/mcp` answers only
-  to the issuer's name and to loopback names) and the OAuth headers. Configure request
-  rate limits at that edge (in particular for public `/register`) and
-  do not log query strings, credential headers, or request/response
-  bodies. Changing the origin requires a new authorization directory and
+  to the issuer's name and to loopback names) and the OAuth headers. The
+  server allows up to 20 public registrations still awaiting a first
+  grant in a rolling 60-second window, shared by all callers. Above that
+  it returns HTTP 429 with `Retry-After: 60`. The budget survives a
+  restart and does not rely on forwarded addresses. Granted clients can
+  keep signing in and refreshing as before. The edge must not log query
+  strings, credential headers, or request/response bodies. Changing the origin requires a new authorization directory and
   new invitations. Live Claude and ChatGPT checks are a separate
   item.
 
@@ -116,9 +120,48 @@ deploy/exmanager.sh check [SSH-HOST]
 ```
 
 The public origin and the port stay in `config/local.env`, outside Git.
-A timer copies the data folder every day to `var/backups` and keeps the
-last seven days. `check` takes the whole way with an invented person:
-sign-in through the public name, a matter, a restart, revocation; with
-`SSH-HOST` the client runs on that machine. `install` opens the public
-name once with `publish NAME PORT`, whose edge passes every path of that
-one name to the server and leaves the browser's `Origin` as it is.
+The daily timer uses `sqlite3` and `flock` to copy the data folder and
+make a consistent SQLite backup of
+`~/.local/state/exmanager-core/auth/oauth.sqlite3` at
+`var/backups/exmanager/YYYY-MM-DD/auth.sqlite3`. The auth snapshot is
+`0600`, in a `0700` backup directory. The first complete snapshot of the
+day is kept on reruns, and the last seven daily directories are retained.
+`deploy/exmanager.sh backup` runs the same job manually. Keep a private
+copy on separate storage to recover from loss of the server disk.
+
+To restore authorization, stop `exmanager-core-mcp.service` with
+`systemctl --user`, keep the current auth directory aside for rollback,
+and restore `auth.sqlite3` as `oauth.sqlite3` (mode `0600`) in a fresh
+auth directory (mode `0700`). Keep the same issuer. Before reopening
+access, reapply any revocations made since the snapshot and replace
+affected invitations: restoring the database also restores its view of
+which credentials had been used or revoked.
+
+`check` takes the whole way with an invented person: sign-in through the
+public name, a matter, a restart, revocation; with `SSH-HOST` the client
+runs on that machine. `install` opens the public name once with `publish
+NAME PORT`, whose edge passes every path of that one name to the server
+and leaves the browser's `Origin` as it is.
+
+The server installs every green `main` by itself: the
+`exmanager-core-auto.timer` runs `deploy/exmanager.sh auto` every minute.
+A release whose public page or `/mcp` does not answer is taken back and not
+tried again; so is one removed by `rollback`. To try it again, delete its
+line from `.tmp/auto.skip`.
+
+## Страница дел
+
+Откройте обычный адрес сервера в браузере и вставьте личную ссылку-приглашение.
+Можно также открыть приглашение и выбрать «Открыть дела». Если вы уже
+использовали одно приглашение для MCP, запросите другое: каждое действует
+только один раз. После входа сохраните обычный адрес сервера без приглашения.
+Выход на странице завершает только сеанс этого браузера. Отзыв доступа
+завершает также сеансы браузера.
+
+На вкладке «Сегодня» показаны ваши открытые шаги, которые можно начать.
+Кнопка «Закрыть» сразу закрывает дело и в MCP. Дерево и закрытые дела видны
+на вкладке «По проекту», а обещания и ожидания — на вкладке «Кто кого ждёт».
+Одни и те же права действуют на странице и в MCP. В настройках можно изменить
+смещение от UTC, тихие часы и дневной предел напоминаний для себя.
+Кнопка «Отменить последнее изменение» отменяет последнее изменение,
+сделанное от вашего имени на странице или через MCP.

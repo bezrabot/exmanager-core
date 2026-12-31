@@ -9,8 +9,10 @@ ranks titles and Markdown notes from the same person's **private** matters.
 Use `read_matter` on an ID before relying on a suggestion. The worker does
 not index shared matters, finds, raw messages, recordings, or undo history.
 
-MCP runs both engines concurrently without holding the data lock through
-inference. It gives the meaning worker 1.8 seconds and GrepMesh about one
+Until the vault's workers are deployed, MCP matches titles and sources
+without worker warnings and reports both engines as \`disabled\`. A regular
+file named \`.memory-search\` in the vault enables both engines. Once enabled,
+MCP runs both concurrently without holding the data lock through inference. It gives the meaning worker 1.8 seconds and GrepMesh about one
 second after loading the vault. On a timeout, stop, or bad reply it keeps
 exact matches and reports `meaning_search: "unavailable"` with a warning.
 If GrepMesh is unavailable it reports that separately and preserves the
@@ -55,7 +57,14 @@ be able to reach them. Do not mount anyone else's vault into a worker.
    are capped at the first 256 model tokens per matter, and the worker
    refuses requests above 4 MiB. No large-vault latency claim is made.
 
-Stop the worker to undo enablement; exact search continues. Remove
+3. Once both workers are ready, create the empty marker in this vault:
+   \`touch /absolute/vault/.memory-search\`. Leave it in place during a
+   temporary outage so failures still show up as warnings. To undo
+   enablement, remove the marker and then stop the workers; title and
+   source search continues without worker warnings.
+
+If only the meaning worker stops while the marker remains, GrepMesh exact
+search continues with a warning. Remove
 `.meaning-index.npz` and `.meaning-index.tmp` **with the worker stopped**
 to discard its derived data. The index is atomically replaced inside the
 vault and is rebuilt on demand from the live records. Marking a matter
@@ -93,8 +102,8 @@ vault or an encrypted mount.
 
 | Run | Correct first | Correct in first five | Median | p95 | Max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Meaning + exact | 25/30 | 28/30 | 74 ms | 102 ms | 110 ms |
-| Meaning process stopped, exact only | 10/30 | 10/30 | 73 ms | 80 ms | 84 ms |
+| Meaning + exact | 25/30 | 28/30 | 74 ms | 84 ms | 99 ms |
+| Meaning process stopped, exact only | 10/30 | 10/30 | 72 ms | 81 ms | 83 ms |
 
 With the worker stopped, all 30 requests returned a warning and all ten
 literal GrepMesh hits remained first. Among the 20 paraphrases with meaning
