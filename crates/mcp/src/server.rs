@@ -155,7 +155,7 @@ fn json<T: serde::Serialize>(value: T) -> serde_json::Value {
 #[tool_router]
 impl ExManager {
     #[tool(
-        description = "List the matters the person may see: open ones, or all with all_states; within one matter if given."
+        description = "List visible matters and whether each can start now (`startable`). Open ones by default, all with all_states, or direct children when within is given."
     )]
     async fn list_matters(
         &self,

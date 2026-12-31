@@ -2,9 +2,8 @@
 //! is absent from lists, counts, search, paths and links, as if it did not
 //! exist.
 
-mod wait_cycles;
-
-use crate::book::{Book, Find, Refusal, find_visible, waiting_finds};
+use crate::book::{Book, Find, Refusal, visible, waiting_finds};
+use crate::matter_graph::MatterGraph;
 use exmanager_core::Millis;
 use exmanager_core::matters::{Matter, MatterId, Party, State, Wait, may_see};
 use exmanager_core::people::{GroupId, PersonId};
@@ -73,75 +72,70 @@ pub fn parse_state(text: &str) -> Result<State, Refusal> {
     }
 }
 
-fn visible<'a>(book: &'a Book, caller: &'a PersonId) -> impl Iterator<Item = &'a Matter> + 'a {
-    book.matters.iter().filter(move |m| may_see(m, caller))
-}
-
-fn path(book: &Book, caller: &PersonId, matter: &Matter) -> Vec<Step> {
-    let mut seen = BTreeSet::from([&matter.id]);
-    let mut steps = Vec::new();
-    let mut next = matter.within.as_ref();
-    while let Some(id) = next.filter(|id| seen.insert(*id)) {
-        let Some(above) = visible(book, caller).find(|m| m.id == *id) else {
-            break;
-        };
-        steps.push(Step {
-            id: above.id.0.clone(),
-            title: above.title.clone(),
-        });
-        next = above.within.as_ref();
-    }
-    steps.reverse();
-    steps
-}
-
-fn wait(book: &Book, caller: &PersonId, wait: &Wait) -> Option<String> {
+fn wait(graph: &MatterGraph<'_>, wait: &Wait) -> Option<String> {
     match wait {
-        Wait::Matter(MatterId(id)) => find_visible(book, caller, id)
-            .ok()
-            .map(|m| format!("matter:{id}:{}", m.title)),
+        Wait::Matter(MatterId(id)) => {
+            let matter = graph.matter(id)?;
+            Some(format!("matter:{id}:{}", matter.title))
+        }
         Wait::Until(at) => Some(format!("until:{at}")),
         Wait::AnswerFrom(PersonId(id)) => Some(format!("answer:{id}")),
     }
 }
 
-fn startable(book: &Book, caller: &PersonId, matter: &Matter, now: Millis) -> bool {
+fn startable(graph: &MatterGraph<'_>, matter: &Matter, now: Millis) -> bool {
     matter.state == State::Open
         && !matter.waits_for.iter().any(|wait| match wait {
-            Wait::Matter(id) => {
-                find_visible(book, caller, &id.0).is_ok_and(|target| target.state == State::Open)
-            }
+            Wait::Matter(_) => false,
             Wait::Until(at) => now < *at,
             Wait::AnswerFrom(_) => true,
         })
+        && !graph.has_open_prerequisite(&matter.id.0)
 }
 
 pub fn view(book: &Book, caller: &PersonId, matter: &Matter, now: Millis) -> MatterView {
+    let graph = MatterGraph::new(
+        visible(book, caller)
+            .filter(|m| m.id != matter.id)
+            .chain(std::iter::once(matter).filter(|m| may_see(m, caller))),
+    );
+    graph_view(&graph, matter, now)
+}
+
+fn graph_view(graph: &MatterGraph<'_>, matter: &Matter, now: Millis) -> MatterView {
     let doer_warning = match &matter.doer {
         Party::Person(person) if !may_see(matter, person) => {
             Some(format!("{} does not see this matter; share it?", person.0))
         }
         _ => None,
     };
-    let cycle_warning = wait_cycles::warning(book, caller, matter);
-    let warning = match (doer_warning, cycle_warning) {
-        (Some(doer), Some(cycle)) => Some(format!("{doer} {cycle}")),
-        (doer, cycle) => doer.or(cycle),
-    };
+    let warnings: Vec<_> = doer_warning
+        .into_iter()
+        .chain(graph.warnings(&matter.id.0))
+        .collect();
     MatterView {
         id: matter.id.0.clone(),
         title: matter.title.clone(),
-        warning,
+        warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
         state: state_name(matter.state),
-        startable: startable(book, caller, matter, now),
-        path: path(book, caller, matter),
-        open_sub_matters: visible(book, caller)
-            .filter(|m| m.within.as_ref() == Some(&matter.id) && m.state == State::Open)
+        startable: startable(graph, matter, now),
+        path: graph
+            .path(&matter.id.0)
+            .into_iter()
+            .map(|above| Step {
+                id: above.id.0.clone(),
+                title: above.title.clone(),
+            })
+            .collect(),
+        open_sub_matters: graph
+            .children_of(&matter.id.0)
+            .into_iter()
+            .filter(|m| m.state == State::Open)
             .count(),
         waits_for: matter
             .waits_for
             .iter()
-            .filter_map(|w| wait(book, caller, w))
+            .filter_map(|w| wait(graph, w))
             .collect(),
         doer: party(&matter.doer),
         needed_by: party(&matter.needed_by),
@@ -167,26 +161,36 @@ pub fn list(
     filter: &Filter,
     now: Millis,
 ) -> Result<Vec<MatterView>, Refusal> {
-    let within = match &filter.within {
-        Some(id) => Some(find_visible(book, caller, id)?.id.clone()),
-        None => None,
+    let graph = MatterGraph::new(visible(book, caller));
+    let children;
+    let matters = if let Some(id) = &filter.within {
+        if graph.matter(id).is_none() {
+            return Err(Refusal::NotFound(id.clone()));
+        }
+        children = graph.children_of(id);
+        children.as_slice()
+    } else {
+        graph.matters()
     };
-    Ok(visible(book, caller)
-        .filter(|m| within.is_none() || m.within == within)
+    Ok(matters
+        .iter()
         .filter(|m| filter.all_states || m.state == State::Open)
-        .map(|m| view(book, caller, m, now))
+        .map(|m| graph_view(&graph, m, now))
         .collect())
 }
 
 /// Matters whose title or source holds every word, any case.
 pub fn search(book: &Book, caller: &PersonId, text: &str, now: Millis) -> Vec<MatterView> {
     let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-    visible(book, caller)
+    let graph = MatterGraph::new(visible(book, caller));
+    graph
+        .matters()
+        .iter()
         .filter(|m| {
             let hay = format!("{} {}", m.title, m.source.as_deref().unwrap_or("")).to_lowercase();
             words.iter().all(|word| hay.contains(word.as_str()))
         })
-        .map(|m| view(book, caller, m, now))
+        .map(|m| graph_view(&graph, m, now))
         .collect()
 }
 
@@ -272,6 +276,7 @@ pub fn hint(book: &Book, caller: &PersonId) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::book::find_visible;
     use crate::book::tests::{matter, person, two_people};
 
     fn ids(views: &[MatterView]) -> Vec<&str> {
@@ -338,6 +343,42 @@ mod tests {
     }
 
     #[test]
+    fn parent_cycles_are_reported_but_not_treated_as_children() {
+        let mut book = two_people();
+        let anna = person("anna");
+        book.matters[0].within = Some(MatterId("a-sub".into()));
+        let top = view(&book, &anna, &book.matters[0], 0);
+        assert!(top.path.is_empty());
+        assert_eq!(top.open_sub_matters, 0);
+        assert_eq!(
+            top.warning.as_deref(),
+            Some("Parent cycle: a-top -> a-sub -> a-top. Which link should be removed?")
+        );
+        let filter = Filter {
+            within: Some("a-top".into()),
+            ..Filter::default()
+        };
+        assert!(list(&book, &anna, &filter, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn waits_distinguish_exact_ids_and_only_open_cycles_block() {
+        let mut book = two_people();
+        let anna = person("anna");
+        let link = |id: &str| Wait::Matter(MatterId(id.into()));
+        let mut other = matter("A-TOP", "anna", None);
+        other.state = State::Done;
+        book.matters.push(other);
+        book.matters[0].waits_for = vec![link("shared")];
+        book.matters[3].waits_for = vec![link("a-top")];
+        assert!(!view(&book, &anna, &book.matters[3], 0).startable);
+        book.matters[0].state = State::Done;
+        let shared = view(&book, &anna, &book.matters[3], 0);
+        assert!(shared.startable);
+        assert!(shared.warning.unwrap().starts_with("Wait cycle:"));
+    }
+
+    #[test]
     fn a_wait_for_a_hidden_matter_is_left_out() {
         let mut book = two_people();
         book.matters[3].waits_for = vec![
@@ -359,20 +400,44 @@ mod tests {
         let boris = person("boris");
         book.matters[3].waits_for = vec![Wait::Matter(MatterId("a-top".into())), Wait::Until(42)];
 
-        assert!(!startable(&book, &anna, &book.matters[3], 42));
-        assert!(!startable(&book, &boris, &book.matters[3], 41));
-        assert!(startable(&book, &boris, &book.matters[3], 42));
+        assert!(!view(&book, &anna, &book.matters[3], 42).startable);
+        assert!(!view(&book, &boris, &book.matters[3], 41).startable);
+        assert!(view(&book, &boris, &book.matters[3], 42).startable);
 
         book.matters[0].state = State::Done;
-        assert!(startable(&book, &anna, &book.matters[3], 42));
+        assert!(view(&book, &anna, &book.matters[3], 42).startable);
         book.matters[0].state = State::Dropped;
-        assert!(startable(&book, &anna, &book.matters[3], 42));
+        assert!(view(&book, &anna, &book.matters[3], 42).startable);
 
         book.matters[3].waits_for.push(Wait::AnswerFrom(boris));
-        assert!(!startable(&book, &anna, &book.matters[3], 42));
+        assert!(!view(&book, &anna, &book.matters[3], 42).startable);
         book.matters[3].waits_for.clear();
         book.matters[3].state = State::Done;
-        assert!(!startable(&book, &anna, &book.matters[3], 42));
+        assert!(!view(&book, &anna, &book.matters[3], 42).startable);
+    }
+
+    #[test]
+    fn only_a_visible_cycle_is_shown_with_each_of_its_links() {
+        let mut book = two_people();
+        let link = |id: &str| Wait::Matter(MatterId(id.into()));
+        book.matters[3].waits_for = vec![link("A-TOP"), link("a-top")];
+        book.matters[0].waits_for = vec![link("a-sub")];
+        book.matters[1].waits_for = vec![link("a-top"), link("shared")];
+        book.matters.push(matter("A-TOP", "boris", None));
+        let shared = &book.matters[3];
+        assert_eq!(
+            view(&book, &person("anna"), shared, 0).warning.as_deref(),
+            Some("Wait cycle: shared -> a-top -> a-sub -> shared. Which link should be removed?")
+        );
+        assert_eq!(view(&book, &person("boris"), shared, 0).warning, None);
+
+        book.matters[3].waits_for = vec![link("shared")];
+        assert_eq!(
+            view(&book, &person("anna"), &book.matters[3], 0)
+                .warning
+                .as_deref(),
+            Some("Wait cycle: shared -> shared. Which link should be removed?")
+        );
     }
 
     #[test]

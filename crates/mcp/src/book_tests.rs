@@ -165,6 +165,10 @@ fn a_matter_does_not_move_into_its_own_subtree() {
         change(&book, &anna, "a-top", into("a-sub")),
         Err(Refusal::Invalid(_))
     ));
+    assert!(matches!(
+        change(&book, &anna, "a-top", into("a-top")),
+        Err(Refusal::Invalid(_))
+    ));
     let edit = change(&book, &anna, "a-top", into("shared")).unwrap();
     assert_eq!(edit.matters[0].1.within, Some(MatterId("shared".into())));
     let top = Change {
@@ -177,6 +181,21 @@ fn a_matter_does_not_move_into_its_own_subtree() {
             .within,
         None
     );
+}
+
+#[test]
+fn a_hidden_parent_does_not_change_the_answer_to_a_move() {
+    let mut book = two_people();
+    let anna = person("anna");
+    book.matters[0].within = Some(MatterId("b-top".into()));
+    book.matters[2].within = Some(MatterId("shared".into()));
+    let into = Change {
+        within: Some(Some("a-top".into())),
+        ..Change::default()
+    };
+    let with_hidden = change(&book, &anna, "shared", into.clone()).unwrap();
+    book.matters.remove(2);
+    assert_eq!(change(&book, &anna, "shared", into), Ok(with_hidden));
 }
 
 #[test]

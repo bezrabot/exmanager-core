@@ -3,6 +3,7 @@
 //! applied and taken back. A matter the caller may not see is refused exactly
 //! like one that does not exist.
 
+use crate::matter_graph::MatterGraph;
 use exmanager_core::Millis;
 use exmanager_core::matters::{Matter, MatterId, Party, State, Wait, may_see};
 use exmanager_core::people::{Directory, PersonId};
@@ -68,6 +69,13 @@ impl std::fmt::Display for Refusal {
             Refusal::NotAllowed(why) | Refusal::Invalid(why) => f.write_str(why),
         }
     }
+}
+
+pub(crate) fn visible<'a>(
+    book: &'a Book,
+    caller: &'a PersonId,
+) -> impl Iterator<Item = &'a Matter> + 'a {
+    book.matters.iter().filter(move |m| may_see(m, caller))
 }
 
 pub fn find_visible<'a>(
@@ -162,30 +170,6 @@ pub struct Change {
     pub waits_for: Option<Vec<Wait>>,
 }
 
-fn open_children<'a>(book: &'a Book, caller: &PersonId, id: &MatterId) -> Vec<&'a Matter> {
-    book.matters
-        .iter()
-        .filter(|m| m.within.as_ref() == Some(id) && m.state == State::Open && may_see(m, caller))
-        .collect()
-}
-
-/// Whether `candidate` lies inside `matter` at any depth or is the matter.
-fn inside(book: &Book, candidate: &MatterId, matter: &MatterId) -> bool {
-    let mut seen = BTreeSet::new();
-    let mut next = Some(candidate);
-    while let Some(id) = next.filter(|id| seen.insert(*id)) {
-        if id == matter {
-            return true;
-        }
-        next = book
-            .matters
-            .iter()
-            .find(|m| m.id == *id)
-            .and_then(|m| m.within.as_ref());
-    }
-    false
-}
-
 pub fn change(book: &Book, caller: &PersonId, id: &str, change: Change) -> Result<Edit, Refusal> {
     let before = find_visible(book, caller, id)?;
     let mut after = before.clone();
@@ -201,7 +185,8 @@ pub fn change(book: &Book, caller: &PersonId, id: &str, change: Change) -> Resul
             None => None,
             Some(target) => {
                 let target = find_visible(book, caller, target)?.id.clone();
-                if inside(book, &target, &before.id) {
+                // A private intermediate link must not change this answer.
+                if !MatterGraph::new(visible(book, caller)).can_move_into(id, &target.0) {
                     return Err(Refusal::Invalid(
                         "a matter cannot move into itself or its own sub-matter".into(),
                     ));
@@ -227,13 +212,20 @@ pub fn change(book: &Book, caller: &PersonId, id: &str, change: Change) -> Resul
         after.waits_for = waits_for;
     }
     if let Some(state) = change.state {
-        let open = open_children(book, caller, &before.id);
-        if state != State::Open && !open.is_empty() {
-            let titles: Vec<&str> = open.iter().map(|m| m.title.as_str()).collect();
-            warnings.push(format!(
-                "closed with open sub-matters: {}",
-                titles.join("; ")
-            ));
+        if state != State::Open {
+            let graph = MatterGraph::new(visible(book, caller));
+            let titles: Vec<_> = graph
+                .children_of(id)
+                .into_iter()
+                .filter(|m| m.state == State::Open)
+                .map(|m| m.title.as_str())
+                .collect();
+            if !titles.is_empty() {
+                warnings.push(format!(
+                    "closed with open sub-matters: {}",
+                    titles.join("; ")
+                ));
+            }
         }
         after.state = state;
     }

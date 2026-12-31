@@ -28,7 +28,7 @@ Two links between matters: *within* (one matter above, any depth) and *waits for
 
 Over MCP, `add_matter` and `change_matter` accept `waits_for`, an array such as `[{"kind":"matter","value":"matter-id"},{"kind":"until","value":1798632000000},{"kind":"answer_from","value":"person-id"}]`. The date is in UTC milliseconds. Changing the array replaces it; omit it to keep the waits, or pass `[]` to remove them. Use `undo_last` to take back the change. Remove an answer wait when the answer comes.
 
-Matter results show `startable`: an open matter can start if it has no visible open prerequisite, future date or pending answer. Missing and hidden matter links do not block from the caller's point of view. A visible wait cycle stays in the record and is shown as a chain with a question about which link to remove.
+`list_matters` shows `startable` for each returned matter: an open matter can start if it has no visible open prerequisite, future date or pending answer. Missing and hidden matter links do not block from the caller's point of view. A visible cycle stays in the record and is shown as a chain with a question about which link to remove. A wait cycle made entirely of open matters still blocks its members; it does not stop unrelated work.
 
 - Any matter can be split at any time, a subtree can move or become a project; sources and history stay.
 - Today shows only steps that can be done now, each with its path.
@@ -81,7 +81,7 @@ FastAgent reports tokens per run, and a run knows its person and matter. Limits 
 
 ## Order of work
 
-1. The shared library of links, then "what can start" here.
+1. *Built*: `list_matters` uses [the shared work graph](https://github.com/megamen32/agent-herder/tree/29d4ceb235020e1d21c8979a81ad33c8627247d5/crates/work-graph) at a pinned commit for parent links and matter waits.
 2. Storage: matters as files, both ways, with undo.
 3. The encrypted folder with search inside, tried with two invented people.
 4. The MCP server with sign-in: two people, nobody sees the other's private matters.
