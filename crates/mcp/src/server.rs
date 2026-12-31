@@ -24,7 +24,7 @@ mod args;
 mod transport;
 
 use args::*;
-pub use transport::{mcp_router, serve};
+pub use transport::{allowed_hosts, mcp_router, serve};
 
 /// The person the HTTP gate let in and attached to the request.
 #[derive(Clone, Debug)]

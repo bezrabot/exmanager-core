@@ -87,6 +87,11 @@ impl OAuth {
         })))
     }
 
+    /// The canonical origin this server is known by; `/mcp` answers to its name.
+    pub fn issuer(&self) -> &str {
+        &self.0.issuer
+    }
+
     /// The caller must pass the link directly to the intended person, not a log.
     pub fn invite(&self, person: &PersonId, seconds: u32) -> io::Result<String> {
         if person.0.trim().is_empty() || person.0.chars().any(char::is_control) || seconds > 86_400

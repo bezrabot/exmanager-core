@@ -79,7 +79,8 @@ the old credentials stay unusable. There is no token-file option.
 - The later public edge must use one HTTPS origin as `--issuer`, route
   `/mcp`, both well-known metadata paths, `/authorize`, `/register`,
   `/token`, `/signin` and `/signin.js` to the same loopback server, and
-  preserve the browser's `Origin` and the OAuth headers. Configure request
+  preserve the browser's `Origin`, the request's `Host` (`/mcp` answers only
+  to the issuer's name and to loopback names) and the OAuth headers. Configure request
   rate limits at that edge (in particular for public `/register`) and
   do not log query strings, credential headers, or request/response
   bodies. Changing the origin requires a new authorization directory and
