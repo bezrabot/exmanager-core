@@ -19,7 +19,10 @@ pub(super) enum Tab {
 
 pub(super) struct Row {
     pub matter: MatterView,
-    pub can_start: bool,
+    /// The signed-in person does it.
+    pub mine: bool,
+    /// The signed-in person needs it.
+    pub for_me: bool,
     pub promise: Option<(String, String)>,
     pub waits: Vec<String>,
 }
@@ -66,7 +69,7 @@ impl Page {
                     Wait::Matter(id) => find_visible(book, person, &id.0)
                         .ok()
                         .filter(|m| m.state == State::Open)
-                        .map(|m| format!("Ждём завершения дела «{}».", m.title)),
+                        .map(|m| format!("ждёт: {}", m.title)),
                     Wait::Until(at) if *at > now => Some(format!("Ждём до {}.", date(*at, 0))),
                     Wait::AnswerFrom(id) => Some(format!(
                         "Ждём ответа. Кто должен ответить: {}.",
@@ -75,10 +78,6 @@ impl Page {
                     Wait::Until(_) => None,
                 })
                 .collect();
-            let can_start = open
-                && full.doer == Party::Person(person.clone())
-                && matter.open_sub_matters == 0
-                && waits.is_empty();
             let promise = (open && full.doer != full.needed_by).then(|| {
                 (
                     party(book, person, &full.needed_by),
@@ -87,7 +86,8 @@ impl Page {
             });
             rows.push(Row {
                 matter,
-                can_start,
+                mine: full.doer == Party::Person(person.clone()),
+                for_me: full.needed_by == Party::Person(person.clone()),
                 promise,
                 waits,
             });
@@ -158,14 +158,15 @@ mod tests {
             Wait::Matter(exmanager_core::matters::MatterId("hidden".into())),
             Wait::Until(42),
         ];
+        let can = |row: &Row| row.matter.startable && row.matter.open_sub_matters == 0;
         let before = Page::new(&book, &person, 41).unwrap();
         assert_eq!(before.0.len(), 2);
-        assert!(before.0.iter().all(|row| !row.can_start));
+        assert!(before.0.iter().all(|row| !can(row)));
         assert_eq!(before.0[1].matter.path[0].id, "root");
         assert_eq!(before.0[1].waits.len(), 1);
         let ready = Page::new(&book, &person, 42).unwrap();
-        assert!(!ready.0[0].can_start);
-        assert!(ready.0[1].can_start);
+        assert!(!can(&ready.0[0]));
+        assert!(can(&ready.0[1]));
         assert_eq!(party(&book, &person, &Party::Person(other)), "test-b");
     }
 

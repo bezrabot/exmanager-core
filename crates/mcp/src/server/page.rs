@@ -2,6 +2,8 @@
 
 mod model;
 mod render;
+mod views;
+mod words;
 
 use crate::book::{Change, Refusal};
 use crate::callers::OAuth;
@@ -133,9 +135,10 @@ async fn index(
             let Ok(page) = model::Page::new(&opened.book, &person, now) else {
                 return unavailable();
             };
-            render::matters(
+            views::matters(
                 selection.tab,
                 &page,
+                now,
                 preferences.as_ref().map_or(0, |p| p.offset_min),
                 |id| opened.revision(id).ok(),
             )
