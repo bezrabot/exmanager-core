@@ -1,0 +1,358 @@
+"""Secretary pass tests over a fake UserIO, a fake model and a fake MCP."""
+
+import base64
+import json
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
+
+import secretary
+
+PERSON = "invented-secretary"
+CHAT = "conv_invented_test"
+OTHER_CHAT = "conv_invented_other"
+ACCOUNT = "telegram:123"
+CONFIG = {
+    "person": PERSON, "timezone": "Europe/Moscow", "endpoint": "https://userio.invalid",
+    "token_file": "/private/token", "model_base": "https://model.invalid/v1",
+    "model": "invented-model", "model_key_file": "/private/model-key",
+    "transcription": {"base": "https://speech.invalid/v1", "model": "invented-speech",
+                      "key_file": "/private/speech-key"},
+    "chats": [{"conversation_id": CHAT, "account_ref": ACCOUNT}],
+}
+TEXT_MESSAGE = {"message_id": f"{ACCOUNT}|peer:10", "direction": "incoming", "outgoing": False,
+                "received_at": 1798766400, "body": "Позвони маме завтра"}
+VOICE_MESSAGE = {"message_id": f"{ACCOUNT}|peer:11", "direction": "incoming", "outgoing": False,
+                 "received_at": 1798766460,
+                 "attachments": [{"idx": 0, "kind": "voice", "content_type": "audio/ogg"}]}
+OUTGOING = {"message_id": f"{ACCOUNT}|peer:12", "direction": "outgoing", "outgoing": True,
+            "received_at": 1798766470, "body": "mine"}
+AUDIO = b"invented-ogg-bytes"
+TRANSCRIPT = "тестовое голосовое сообщение"
+MODEL_OK = json.dumps({"matter": {"title": "Позвонить маме", "due": "2027-01-01"},
+                       "close": [], "reply": "Записал: позвонить маме 1 января."}, ensure_ascii=False)
+REPLY_TEXT = "Записал: позвонить маме завтра."
+
+
+class TestChat(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        (self.home / "secretary.json").write_text(json.dumps(CONFIG))
+        self.chat = {"id": CHAT, "source": "telegram", "account_ref": ACCOUNT,
+                     "conversation_kind": "direct"}
+        self.messages = []
+        self.mcp_calls = []
+        self.matters = [{"id": "m1", "title": "Старое дело", "state": "open", "due": None}]
+        self.model_answers = [MODEL_OK]
+        self.model_calls = []
+        self.media = {"content": {"dataBase64": base64.b64encode(AUDIO).decode()}}
+        self.drafts = {}
+        self.by_request = {}
+        self.failed_reads = False
+        self.closed = False
+        self._chat_of_read = CHAT
+
+    # ---- fakes
+
+    def userio(self, name, args):
+        if name == "userio.channels.read":
+            if self.failed_reads:
+                raise RuntimeError("UserIO request did not complete")
+            self.assertEqual(args["chat_id"], self._chat_of_read)
+            return {"ok": True, "chat": dict(self.chat, id=args["chat_id"]),
+                    "messages": list(self.messages)}
+        if name == "userio.messenger.media":
+            self.assertEqual(args["message_id"], VOICE_MESSAGE["message_id"])
+            return dict(self.media)
+        if name == "userio.messages.prepare":
+            request_id = args["request_id"]
+            if request_id in self.by_request:
+                return {"ok": True, "draft": dict(self.by_request[request_id])}
+            draft = {"id": f"draft-{len(self.by_request)}", "conversation_id": args["conversation_id"],
+                     "body": args["text"]}
+            self.by_request[request_id] = draft
+            self.drafts[draft["id"]] = draft
+            return {"ok": True, "draft": dict(draft)}
+        if name == "userio.messages.send":
+            draft = self.drafts[args["draft_id"]]
+            self.assertEqual(args["expected_text"], draft["body"])
+            self.assertEqual(args["expected_chat_id"], draft["conversation_id"])
+            return {"ok": True, "draft": {**draft, "sent": True, "receipt": "telegram:test"}}
+        if name == "userio.draft.status":
+            return {"ok": True, "draft": {**self.drafts[args["draft_id"]],
+                                          "status": "approved", "receipt": "telegram:test"}}
+        self.fail(f"Unexpected tool {name}")
+
+    async def mcp(self, name, args):
+        self.mcp_calls.append((name, args))
+        if name == "list_matters":
+            return {"person": PERSON, "matters": list(self.matters)}
+        if name == "add_matter":
+            self.matters.append({"id": f"m{len(self.matters)}", "title": args["title"],
+                                 "state": "open", "due": args.get("due")})
+            return {"ok": True}
+        if name == "change_matter":
+            self.assertEqual(args["state"], "done")
+            self.closed = True
+            return {"ok": True}
+        self.fail(f"Unexpected MCP tool {name}")
+
+    def model(self, config, system, user):
+        self.model_calls.append(user)
+        self.assertIn("Сообщение: ", user)
+        return self.model_answers.pop(0)
+
+    def asr(self, config, audio):
+        self.assertEqual(audio, AUDIO)
+        return TRANSCRIPT
+
+    async def one_pass(self, **config_changes):
+        if "chat_of_read" in config_changes:
+            self._chat_of_read = config_changes["chat_of_read"]
+        return await secretary.run_pass(self.home, self.mcp_factory, self.userio,
+                                        self.model, self.asr)
+
+    def mcp_factory(self, home):
+        self.assertEqual(home, self.home)
+        return self.mcp_cm()
+
+    def mcp_cm(self):
+        outer = self
+
+        class _CM:
+            async def __aenter__(self):
+                return outer.mcp
+
+            async def __aexit__(self, *exc):
+                return False
+        return _CM()
+
+    # ---- helpers
+
+    def claims(self):
+        folder = self.home / "secretary-claims"
+        return [json.loads(p.read_text()) for p in sorted(folder.glob("*.json"))] if folder.is_dir() else []
+
+    def state(self):
+        return json.loads((self.home / "secretary-state.json").read_text())
+
+
+class TestSecretaryPass(TestChat):
+    async def test_text_message_becomes_matter_and_reply(self):
+        self.messages = [TEXT_MESSAGE]
+        outcome = await self.one_pass()
+        self.assertIn("answered 1", outcome)
+        self.assertEqual(self.mcp_calls[1], ("add_matter", {
+            "title": "Позвонить маме", "due": secretary.parse_due("2027-01-01"),
+            "source": TEXT_MESSAGE["message_id"]}))
+        self.assertEqual(len(self.drafts), 1)
+        note = self.claims()[0]
+        self.assertEqual(note["state"], "sent")
+        self.assertEqual(note["kind"], "text")
+
+    async def test_same_message_is_never_answered_twice(self):
+        self.messages = [TEXT_MESSAGE]
+        await self.one_pass()
+        outcome = await self.one_pass()
+        self.assertIn("answered 0", outcome)
+        self.assertEqual(len(self.drafts), 1)
+        self.assertEqual(len(self.claims()), 1)
+
+    async def test_cursor_advances_past_seen_messages(self):
+        self.messages = [TEXT_MESSAGE, OUTGOING]
+        await self.one_pass()
+        self.assertEqual(self.state()["chats"][CHAT]["cursor"], OUTGOING["received_at"])
+
+    async def test_voice_message_is_transcribed_and_recorded(self):
+        self.messages = [VOICE_MESSAGE]
+        outcome = await self.one_pass()
+        self.assertIn("answered 1", outcome)
+        self.assertIn("Сообщение: " + TRANSCRIPT, self.model_calls[0])
+        self.assertEqual(self.claims()[0]["kind"], "voice")
+
+    async def test_failed_transcription_keeps_original_and_answers(self):
+        self.messages = [VOICE_MESSAGE]
+        self.asr = Mock(side_effect=RuntimeError("transcription returned no text"))
+        outcome = await self.one_pass()
+        self.assertIn("kept without a matter 1", outcome)
+        self.assertEqual(self.model_calls, [])
+        kept = self.home / "voice-originals"
+        self.assertEqual(len(list(kept.glob("*.ogg"))), 1)
+        self.assertEqual(self.claims()[0]["state"], "sent")
+
+    async def test_model_failure_answers_that_the_message_is_kept(self):
+        self.messages = [TEXT_MESSAGE]
+        self.model = Mock(side_effect=RuntimeError("model down"))
+        outcome = await self.one_pass()
+        self.assertIn("kept without a matter 1", outcome)
+        self.assertEqual(self.mcp_calls, [("list_matters", {})])
+        body = list(self.drafts.values())[0]["body"]
+        self.assertIn("сохранил", body)
+
+    async def test_unusable_model_json_answers_that_the_message_is_kept(self):
+        self.messages = [TEXT_MESSAGE]
+        self.model_answers = ["не json вовсе"]
+        outcome = await self.one_pass()
+        self.assertIn("kept without a matter 1", outcome)
+        self.assertEqual(self.mcp_calls, [("list_matters", {})])
+
+    async def test_mcp_failure_answers_nothing_and_keeps_the_message_unclaimed(self):
+        self.messages = [TEXT_MESSAGE]
+
+        async def broken(name, args):
+            if name == "list_matters":
+                raise RuntimeError("MCP tool list_matters did not complete")
+            return await self.mcp(name, args)
+        self.mcp = broken
+        with self.assertRaises(Exception):
+            await self.one_pass()
+        self.assertEqual(self.drafts, {})
+        self.assertEqual(self.claims(), [])
+
+    async def test_closed_matter_follows_the_model(self):
+        self.messages = [TEXT_MESSAGE]
+        self.model_answers = [json.dumps({"matter": None, "close": ["m1"], "reply": "Закрыл."})]
+        await self.one_pass()
+        self.assertTrue(self.closed)
+        self.assertEqual(self.mcp_calls[1], ("change_matter", {"id": "m1", "state": "done"}))
+
+    async def test_unknown_close_ids_are_dropped(self):
+        self.messages = [TEXT_MESSAGE]
+        self.model_answers = [json.dumps({"matter": None, "close": ["nope"], "reply": "Закрыл."})]
+        await self.one_pass()
+        self.assertFalse(self.closed)
+        self.assertEqual(self.mcp_calls, [("list_matters", {})])
+
+    async def test_only_the_configured_chat_is_polled(self):
+        self.messages = [TEXT_MESSAGE]
+        config = dict(CONFIG, chats=[{"conversation_id": OTHER_CHAT, "account_ref": ACCOUNT}])
+        (self.home / "secretary.json").write_text(json.dumps(config))
+        self._chat_of_read = OTHER_CHAT
+        outcome = await self.one_pass()
+        self.assertIn("answered 1", outcome)
+        sent = list(self.drafts.values())[0]
+        self.assertEqual(sent["conversation_id"], OTHER_CHAT)
+
+    async def test_a_group_or_foreign_chat_is_never_answered(self):
+        self.messages = [TEXT_MESSAGE]
+        self.chat = {"id": CHAT, "source": "telegram", "account_ref": "telegram:999",
+                     "conversation_kind": "group"}
+        outcome = await self.one_pass()
+        self.assertEqual(self.drafts, {})
+        self.assertIn("answered 0", outcome)
+
+    async def test_history_is_skipped_without_start_at(self):
+        self.messages = [TEXT_MESSAGE]
+        state = {"chats": {CHAT: {"cursor": TEXT_MESSAGE["received_at"]}}}
+        (self.home / "secretary-state.json").write_text(json.dumps(state))
+        outcome = await self.one_pass()
+        self.assertIn("answered 0", outcome)
+
+    async def test_start_at_answers_the_waiting_messages(self):
+        self.messages = [TEXT_MESSAGE]
+        config = dict(CONFIG)
+        config["chats"] = [dict(CONFIG["chats"][0], start_at=TEXT_MESSAGE["received_at"] - 1)]
+        (self.home / "secretary.json").write_text(json.dumps(config))
+        outcome = await self.one_pass()
+        self.assertIn("answered 1", outcome)
+
+    async def test_read_failure_keeps_the_chat_for_the_next_pass(self):
+        self.messages = [TEXT_MESSAGE]
+        self.failed_reads = True
+        outcome = await self.one_pass()
+        self.assertIn("failed 1", outcome)
+        self.assertEqual(self.drafts, {})
+
+    async def test_interrupted_claim_is_reconciled_and_answered_once(self):
+        self.messages = [TEXT_MESSAGE]
+        await self.one_pass()
+        # simulate a crash after claiming but before marking the receipt
+        note = json.loads((self.home / "secretary-claims").glob("*.json").__iter__().__next__().read_text())
+        note["state"] = "claimed"
+        entry = next((self.home / "secretary-claims").glob("*.json"))
+        entry.write_text(json.dumps(note))
+        (self.home / "secretary-state.json").unlink()
+        outcome = await self.one_pass()
+        self.assertIn("answered 0", outcome)
+        self.assertEqual(len(self.drafts), 1)  # the delivered draft was confirmed, not sent again
+        self.assertEqual(self.claims()[0]["state"], "sent")
+
+    async def test_released_claim_goes_out_once_with_new_content(self):
+        self.messages = [TEXT_MESSAGE]
+        await self.one_pass()
+        entry = next((self.home / "secretary-claims").glob("*.json"))
+        note = json.loads(entry.read_text())
+        note["state"] = "claimed"
+        note["draft_id"] = None
+        entry.write_text(json.dumps(note))
+        self.model_answers = [MODEL_OK]
+        (self.home / "secretary-state.json").unlink()
+        self.messages = []
+        self._chat_of_read = CHAT
+        # the batch window no longer holds the message; the requeue is dropped
+        outcome = await self.one_pass()
+        self.assertIn("answered 0", outcome)
+        self.assertEqual(len(self.drafts), 1)
+
+
+class TestPureHelpers(unittest.TestCase):
+    def test_parse_due_accepts_dates_only(self):
+        self.assertEqual(secretary.parse_due("2027-01-01"),
+                         int(datetime(2027, 1, 1, tzinfo=timezone.utc).timestamp() * 1000))
+        self.assertIsNone(secretary.parse_due("завтра"))
+        self.assertIsNone(secretary.parse_due("2027-13-40"))
+        self.assertIsNone(secretary.parse_due(None))
+
+    def test_incoming_messages_sort_and_skip_outgoing(self):
+        batch = {"messages": [OUTGOING, VOICE_MESSAGE, TEXT_MESSAGE,
+                              {"received_at": "bad"}]}
+        todo, newest = secretary.incoming_messages(batch)
+        self.assertEqual([m["message_id"] for m in todo],
+                         [TEXT_MESSAGE["message_id"], VOICE_MESSAGE["message_id"]])
+        self.assertEqual(newest, OUTGOING["received_at"])
+
+    def test_model_json_is_parsed_strictly(self):
+        good = secretary.parse_model_reply(MODEL_OK, {"m1"})
+        self.assertEqual(good["title"], "Позвонить маме")
+        self.assertEqual(good["reply"], "Записал: позвонить маме 1 января.")
+        self.assertIsNone(secretary.parse_model_reply("[]", {"m1"}))
+        self.assertIsNone(secretary.parse_model_reply('{"reply": " "}', {"m1"}))
+        self.assertIsNone(secretary.parse_model_reply('{"matter": {"title": ""}, "reply": "r"}', {"m1"}))
+        no_ids = secretary.parse_model_reply('{"close": ["x"], "reply": "r"}', set())
+        self.assertEqual(no_ids["close"], [])
+
+    def test_fail_open_replies_name_what_happened(self):
+        self.assertIn("расшифровать", secretary.kept_reply("voice").lower())
+        self.assertIn("записать", secretary.kept_reply("model").lower())
+        self.assertIn("сохранил", secretary.kept_reply(None).lower())
+
+    def test_config_validation(self):
+        with TemporaryDirectory() as raw:
+            home = Path(raw)
+            self.assertIsNone(secretary.load_config(home))
+            (home / "secretary.json").write_text(json.dumps(CONFIG))
+            self.assertEqual(secretary.load_config(home)["person"], PERSON)
+            for broken in (
+                dict(CONFIG, endpoint="http://userio.invalid"),
+                dict(CONFIG, chats=[]),
+                dict(CONFIG, chats=[{"conversation_id": "nope", "account_ref": ACCOUNT}]),
+                dict(CONFIG, chats=[{"conversation_id": CHAT, "account_ref": "smtp:1"}]),
+                dict(CONFIG, transcription={"base": "http://x", "model": "m", "key_file": "/k"}),
+                dict(CONFIG, model_base="https://model.invalid/v1?x=1"),
+            ):
+                (home / "secretary.json").write_text(json.dumps(broken))
+                with self.assertRaises(ValueError):
+                    secretary.load_config(home)
+
+    def test_claims_and_state_carry_no_message_text(self):
+        home = Path(TemporaryDirectory().name)
+        home.mkdir()
+        self.assertTrue(secretary.claim_message(home, "telegram:1|p:3", CHAT, "text", 5))
+        note = json.loads(secretary.claim_path(home, "telegram:1|p:3").read_text())
+        self.assertEqual(note, {"message_id": "telegram:1|p:3", "chat": CHAT, "kind": "text",
+                                "received_at": 5, "draft_id": None, "state": "claimed"})
+        self.assertFalse(secretary.claim_message(home, "telegram:1|p:3", CHAT, "text", 5))

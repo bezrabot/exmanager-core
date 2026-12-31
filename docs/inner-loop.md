@@ -228,6 +228,54 @@ action; do not delete the claim or create a replacement to get around an
 uncertain send. Move \`morning-delivery.json\` out of the home to stop Telegram
 delivery without stopping the private reminder inbox.
 
+## UserIO secretary
+
+An opted-in home can also answer people who write to the UserIO manager from
+their own Telegram accounts (wish 16). A user timer starts a pass about every
+30 seconds; the pass reads only the configured direct chats, one by one, with
+\`userio.channels.read\`, and never touches any other chat. The person is
+identified by the private settings, never by the message text.
+
+For every new incoming message the pass claims the message id once in the
+private home, records the matter over the same signed-in MCP session as the
+loop, and answers in the same chat with \`userio.messages.prepare\` and a
+confirmed send. A claimed message is never sent twice: an interrupted pass
+reconciles its claim against the draft receipt before anything goes out
+again. Voice messages are transcribed only on the configured transcription
+server; a failed recognition keeps the original in the home and is answered
+with a note instead. Without a working model the message still gets an
+answer that it arrived and is kept. The journal and stdout carry counts
+only; message text never reaches logs or the repository.
+
+The private \`secretary.json\` in the home turns the secretary on; moving it
+out stops the passes:
+
+\`\`\`json
+{
+  "person": "invented-orbit",
+  "timezone": "Europe/Moscow",
+  "endpoint": "https://userio.example",
+  "token_file": "/private/userio-token",
+  "model_base": "https://model-provider.example/v1",
+  "model": "invented-model",
+  "model_key_file": "/private/model-key",
+  "transcription": {"base": "https://speech.example/v1", "model": "invented-speech", "key_file": "/private/speech-key"},
+  "chats": [{"conversation_id": "conv_invented_test", "account_ref": "telegram:123", "start_at": 1798721447}]
+}
+\`\`\`
+
+The endpoint and token are the same UserIO bearer as morning delivery uses.
+Each chat must be a stored direct Telegram conversation of the configured
+account. \`start_at\` (unix seconds) is optional: without it the pass answers
+only messages that arrive after the first one, with it also everything sent
+from that moment on. The model route must be one the person agreed to; its
+key file stays private, and the model sees only that person's matters. Both
+the secretary pass and the inner-loop pass take \`secretary.lock\` in the
+home: two sessions of one home must never refresh the sign-in together
+(see the refresh token rule above). Enable the units with
+\`sh deploy/exmanager.sh install\` after adding \`secretary.json\`; the timer
+starts only for homes that have the file.
+
 ## Disable or replace
 
 For external-agent-only mode, remove the opt-in and stop both the schedule and any active pass:
