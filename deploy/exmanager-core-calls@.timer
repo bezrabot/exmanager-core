@@ -1,0 +1,9 @@
+[Unit]
+Description=Check approved UserIO recordings for finished transcripts (%i)
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target

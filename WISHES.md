@@ -26,6 +26,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 19. 31 December 2026: People who write to the UserIO secretary from their own Telegram accounts can open a private ExManager matter and get a reply in the same chat, even if they have no AI app. Use the authenticated sender and the installed server's private directory to identify the person; do not create a matter or reply for an unknown account.
 
+20. 30 December 2026: Connect UserIO calls, starting with Telemost, to private finds that wait for the person’s yes. Tell everyone before recording, and transcribe the recording only on the configured server.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.
