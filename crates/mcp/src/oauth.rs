@@ -3,6 +3,7 @@ mod browser;
 mod clients;
 pub(crate) mod http;
 mod store;
+pub(crate) mod web;
 
 use crate::callers::{Callers, bearer};
 use ::http::{HeaderMap, HeaderValue};

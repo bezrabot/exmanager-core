@@ -304,3 +304,184 @@ async fn only_an_allowed_chat_reaches_the_model_and_a_promise_becomes_one_find()
     stop.cancel();
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn consented_two_speaker_meeting_yields_grounded_private_finds() {
+    use exmanager_core::people::{GroupId, Membership, Person, Role};
+    use matters_in_files::{Document, Store};
+
+    const SOURCE: &str = "https://recorder.invalid/meetings/17";
+    const FIRST: &str = "Fixture-A: I will send the draft to Fixture-B by 2031-02-03.";
+    const SECOND: &str = "Fixture-B: I will check the totals.";
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data = root.join("data");
+    let files = Files::open(&data).unwrap();
+    for (id, name) in [(OWNER, "Fixture-A"), (OTHER, "Fixture-B")] {
+        for dir in ["matters", "finds"] {
+            fs::create_dir_all(data.join("private").join(id).join(dir)).unwrap();
+        }
+        Store::new(data.join("directory/people"))
+            .create(&Document::new(Person {
+                id: PersonId(id.into()),
+                name: name.into(),
+                addresses: vec![],
+            }))
+            .unwrap();
+    }
+
+    let memberships = [OWNER, OTHER].map(|id| Membership {
+        person: PersonId(id.into()),
+        group: GroupId("fixture-team".into()),
+        role: Role::Member,
+        since: 0,
+        until: None,
+    });
+    fs::write(
+        data.join("directory/memberships.json"),
+        serde_json::to_vec(&memberships).unwrap(),
+    )
+    .unwrap();
+    let transcript = format!("{FIRST}\n{SECOND}\n");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler = {
+        let calls = calls.clone();
+        let transcript = transcript.clone();
+        move |body: Bytes| {
+            let calls = calls.clone();
+            let transcript = transcript.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(request["messages"][1]["content"], transcript);
+                let content = json!({"promises": [
+                    {"quote": FIRST, "text": "send the draft", "doer": "Fixture-A",
+                     "needed_by": "Fixture-B", "due": "2031-02-03"},
+                    {"quote": SECOND, "text": "check the totals", "doer": "Fixture-B",
+                     "needed_by": "Fixture-A", "due": "2031-02-03"}
+                ]})
+                .to_string();
+                axum::Json(json!({"choices": [{"message": {"content": content}}]}))
+            }
+        }
+    };
+    let stop = CancellationToken::new();
+    let router = mcp_router(
+        files,
+        Arc::new(TestCallers),
+        http::HeaderValue::from_static("Bearer"),
+        stop.child_token(),
+        || 0,
+        allowed_hosts("http://127.0.0.1"),
+    )
+    .merge(Router::new().route("/chat/completions", post(handler)));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let shutdown = stop.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(shutdown.cancelled_owned())
+            .await
+            .unwrap();
+    });
+    let path = root.join("fixture.txt");
+    let args = [
+        "meeting-intake",
+        OWNER,
+        "--transcript",
+        path.to_str().unwrap(),
+        "--source",
+        SOURCE,
+        "--model-base",
+        &base,
+        "--model",
+        "invented-model",
+        "--timeout-seconds",
+        "5",
+    ];
+    // Without consent, refuse before even attempting to read the absent file.
+    let denied = run(root, &args).await;
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("participant consent"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    fs::write(&path, &transcript).unwrap();
+    let args: Vec<_> = args.into_iter().chain(["--consent", "yes"]).collect();
+    let imported = run(root, &args).await;
+    assert!(imported.status.success(), "{imported:?}");
+    assert_eq!(word(&imported), "found 2");
+    assert_eq!(word(&run(root, &args).await), "already taken");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let matters = data.join("private").join(OWNER).join("matters");
+    assert_eq!(record_count(&matters), 0);
+    assert_eq!(
+        tool(&base, OTHER, "finds", json!({})).await,
+        (json!([]), false)
+    );
+    let (finds, error) = tool(&base, OWNER, "finds", json!({})).await;
+    assert!(!error, "{finds}");
+    let finds = finds.as_array().unwrap();
+    assert_eq!(finds.len(), 2);
+    let first = finds
+        .iter()
+        .find(|f| f["text"] == "send the draft")
+        .unwrap();
+    let second = finds
+        .iter()
+        .find(|f| f["text"] == "check the totals")
+        .unwrap();
+    assert_eq!(first["source"], SOURCE);
+    assert_eq!(second["source"], SOURCE);
+    assert_eq!(
+        first["meeting"],
+        json!({
+            "quote": FIRST, "doer": "Fixture-A", "needed_by": "Fixture-B", "due": "2031-02-03"
+        })
+    );
+    assert_eq!(
+        second["meeting"],
+        json!({"quote": SECOND, "doer": "Fixture-B"})
+    );
+
+    let (accepted, error) = tool(
+        &base,
+        OWNER,
+        "finds",
+        json!({"answer": first["id"], "yes": true}),
+    )
+    .await;
+    assert!(!error, "{accepted}");
+    let matter = &accepted["changed"][0];
+    assert_eq!(matter["source"], SOURCE);
+    assert_eq!(matter["doer"], format!("person:{OWNER}"));
+    assert_eq!(matter["needed_by"], format!("person:{OTHER}"));
+    assert_eq!(
+        matter["due"],
+        chrono::NaiveDate::from_ymd_opt(2031, 2, 3)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+    );
+
+    let (accepted, error) = tool(
+        &base,
+        OWNER,
+        "finds",
+        json!({"answer": second["id"], "yes": true}),
+    )
+    .await;
+    assert!(!error, "{accepted}");
+    assert_eq!(accepted["changed"][0]["due"], Value::Null);
+    assert_eq!(record_count(&matters), 2);
+    let (undone, error) = tool(&base, OWNER, "undo_last", json!({})).await;
+    assert!(!error, "{undone}");
+    assert_eq!(
+        tool(&base, OWNER, "finds", json!({})).await,
+        (json!([second]), false)
+    );
+
+    stop.cancel();
+    server.await.unwrap();
+}

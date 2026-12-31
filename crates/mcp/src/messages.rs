@@ -2,25 +2,30 @@
 //! once. Nothing from a chat that is refused or not decided yet is stored or
 //! reaches the model.
 
-use crate::book::{Book, Edit, Find, FindChange, Refusal};
+use crate::book::{Book, Edit, Find, FindChange, Refusal, find_visible};
 use crate::files::{Files, Opened};
 use exmanager_core::{Millis, people::PersonId};
 use matters_in_files::batch::{read_json, write_json};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
 mod model;
 pub use model::ChatModel;
+pub(crate) use model::unfenced;
 
 /// One message as a connection delivers it; nothing else is read from a chat.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub chat: String,
     pub link: String,
     pub author: String,
     pub at: Millis,
     pub text: String,
+    /// Optional attribution from a trusted connection, never from chat text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter: Option<String>,
 }
 
 /// One chat of a person's list. Only that person decides what is read.
@@ -33,6 +38,8 @@ pub struct Chat {
     pub read: Option<bool>,
     /// Links of the messages already taken from this chat.
     pub taken: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<Message>,
 }
 
 /// One person's chat list. It lies in that person's vault and nowhere else.
@@ -55,6 +62,8 @@ pub enum Gate {
 /// What happened to a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    /// A later MCP pass will review the message.
+    Queued,
     /// This many promises became finds.
     Found(usize),
     /// The model found no promise; the message is taken.
@@ -110,6 +119,7 @@ fn finds(person: &PersonId, id: &str, link: &str, promises: &[String], now: Mill
             text: text.to_owned(),
             source: link.to_owned(),
             found_at: now,
+            meeting: None,
             answer: None,
         })
         .map(FindChange::New)
@@ -176,6 +186,9 @@ impl Chats {
         let entry = self.entry(chat);
         entry.read = Some(read);
         entry.category = category.to_owned();
+        if !read {
+            entry.pending.clear();
+        }
         Ok(())
     }
 
@@ -195,7 +208,27 @@ impl Chats {
         if self.taken(chat, link) {
             return false;
         }
-        self.entry(chat).taken.push(link.to_owned());
+        let entry = self.entry(chat);
+        entry.taken.push(link.to_owned());
+        entry.pending.retain(|message| message.link != link);
+        true
+    }
+
+    fn pending(&self) -> impl Iterator<Item = &Message> {
+        self.chats
+            .iter()
+            .filter(|chat| chat.read == Some(true))
+            .flat_map(|chat| &chat.pending)
+    }
+
+    fn enqueue(&mut self, message: &Message) -> bool {
+        if self.reads(&message.chat) != Some(true)
+            || self.taken(&message.chat, &message.link)
+            || self.pending().any(|known| known.link == message.link)
+        {
+            return false;
+        }
+        self.entry(&message.chat).pending.push(message.clone());
         true
     }
 }
@@ -205,6 +238,64 @@ impl Opened<'_> {
         read_json(&self.vault()?.join("chats.json"))
             .map(|chats| chats.unwrap_or_default())
             .map_err(|error| Refusal::Invalid(format!("chat list is unavailable: {error}")))
+    }
+
+    pub(crate) fn pending_messages(&self) -> Result<Value, Refusal> {
+        let chats = self.chats()?;
+        let messages: Vec<_> = chats
+            .pending()
+            .take(20)
+            .map(|message| {
+                let matter = message
+                    .matter
+                    .as_deref()
+                    .and_then(|id| find_visible(&self.book, self.person, id).ok())
+                    .map(|matter| (&matter.watcher.0, &matter.id.0));
+                json!({
+                    "chat": message.chat, "link": message.link, "author": message.author,
+                    "at": message.at, "text": message.text, "matter": matter,
+                })
+            })
+            .collect();
+        Ok(json!({ "person": self.person.0, "messages": messages }))
+    }
+
+    pub(crate) fn review_message(
+        &mut self,
+        link: &str,
+        promises: &[String],
+        now: Millis,
+    ) -> Result<Value, Refusal> {
+        let mut chats = self.chats()?;
+        let Some(message) = chats
+            .pending()
+            .find(|message| message.link == link)
+            .cloned()
+        else {
+            // The first pass may already have completed it, or consent was withdrawn.
+            return Ok(json!({ "found": 0, "reviewed": false }));
+        };
+        let found = self.finish_message(&mut chats, &message, promises, now)?;
+        Ok(json!({ "found": found, "reviewed": true }))
+    }
+
+    fn finish_message(
+        &mut self,
+        chats: &mut Chats,
+        message: &Message,
+        promises: &[String],
+        now: Millis,
+    ) -> Result<usize, Refusal> {
+        if settled(self, chats, self.person, message)? {
+            return Ok(0);
+        }
+        let id = message_id(message)?;
+        let edit = finds(self.person, &id, &message.link, promises, now);
+        let found = edit.finds.len();
+        self.write(&edit)?;
+        chats.take(&message.chat, &message.link);
+        self.keep_chats(chats)?;
+        Ok(found)
     }
 
     // shortcut: the whole list is rewritten for every message; split it per
@@ -241,6 +332,43 @@ pub fn forget(files: &Files, person: &PersonId, chat: &str) -> Result<(), Refusa
     opened.keep_chats(&chats)
 }
 
+fn read_gate(
+    opened: &Opened<'_>,
+    chats: &mut Chats,
+    chat: &str,
+) -> Result<Option<Outcome>, Refusal> {
+    Ok(match chats.gate(chat) {
+        Gate::Read => None,
+        Gate::Refused => Some(Outcome::Refused),
+        Gate::Undecided { ask } => {
+            if ask {
+                opened.keep_chats(chats)?;
+            }
+            Some(Outcome::Undecided { ask })
+        }
+    })
+}
+
+/// Queue one message from a trusted connection for the next MCP review.
+pub fn defer(files: &Files, person: &PersonId, message: &Message) -> Result<Outcome, Refusal> {
+    message_id(message)?;
+    let mut opened = files.load(person)?;
+    let mut chats = opened.chats()?;
+    if let Some(outcome) = read_gate(&opened, &mut chats, &message.chat)? {
+        return Ok(outcome);
+    }
+    if settled(&mut opened, &mut chats, person, message)? {
+        return Ok(Outcome::Taken);
+    }
+    if let Some(id) = &message.matter {
+        find_visible(&opened.book, person, id)?;
+    }
+    if chats.enqueue(message) {
+        opened.keep_chats(&chats)?;
+    }
+    Ok(Outcome::Queued)
+}
+
 /// Whether this message was taken before; the mark is written if only the
 /// find was there, which an interrupted delivery can leave behind.
 fn settled(
@@ -267,18 +395,11 @@ pub async fn intake<F: PromiseFinder>(
     message: &Message,
     finder: &F,
 ) -> Result<Outcome, Refusal> {
-    let id = message_id(message)?;
+    message_id(message)?;
     let mut opened = files.load(person)?;
     let mut chats = opened.chats()?;
-    match chats.gate(&message.chat) {
-        Gate::Read => {}
-        Gate::Refused => return Ok(Outcome::Refused),
-        Gate::Undecided { ask } => {
-            if ask {
-                opened.keep_chats(&chats)?;
-            }
-            return Ok(Outcome::Undecided { ask });
-        }
+    if let Some(outcome) = read_gate(&opened, &mut chats, &message.chat)? {
+        return Ok(outcome);
     }
     if settled(&mut opened, &mut chats, person, message)? {
         return Ok(Outcome::Taken);
@@ -297,17 +418,12 @@ pub async fn intake<F: PromiseFinder>(
     if settled(&mut opened, &mut chats, person, message)? {
         return Ok(Outcome::Taken);
     }
-    let edit = finds(
-        person,
-        &id,
-        &message.link,
+    let found = opened.finish_message(
+        &mut chats,
+        message,
         &promises,
         chrono::Utc::now().timestamp_millis(),
-    );
-    let found = edit.finds.len();
-    opened.write(&edit)?;
-    chats.take(&message.chat, &message.link);
-    opened.keep_chats(&chats)?;
+    )?;
     Ok(if found == 0 {
         Outcome::Nothing
     } else {
@@ -329,7 +445,28 @@ mod tests {
             author: "invented-author".into(),
             at: 42,
             text: "invented text".into(),
+            matter: None,
         }
+    }
+
+    #[test]
+    fn only_approved_and_not_taken_messages_are_pending() {
+        let mut chats = Chats::default();
+        let sample = message("invented-chat", LINK);
+        chats.decide(&sample.chat, true, "invented").unwrap();
+        assert!(chats.enqueue(&sample));
+        assert!(!chats.enqueue(&sample));
+        assert_eq!(chats.pending().collect::<Vec<_>>(), vec![&sample]);
+        assert!(chats.take(&sample.chat, &sample.link));
+        assert!(chats.pending().next().is_none());
+        assert!(!chats.enqueue(&sample));
+        let next = message(&sample.chat, "https://chat.invalid/next");
+        assert!(chats.enqueue(&next));
+        chats.decide(&sample.chat, false, "invented").unwrap();
+        assert!(chats.pending().next().is_none());
+        assert!(!chats.enqueue(&next));
+        chats.decide(&sample.chat, true, "invented").unwrap();
+        assert!(chats.pending().next().is_none());
     }
 
     #[test]

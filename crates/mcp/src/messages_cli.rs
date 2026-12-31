@@ -14,8 +14,8 @@ use std::time::Duration;
 const USAGE: &str = "usage: exmanager-mcp chats PERSON-ID --data FOLDER \
                      [CHAT-ID --read yes|no --category NAME | CHAT-ID --forget] | \
                      exmanager-mcp message-intake PERSON-ID --data FOLDER --chat ID --link LINK \
-                     --author WHO --at MILLIS --text TEXT --model-base URL --model NAME \
-                     [--key-file FILE] --timeout-seconds N";
+                     --author WHO --at MILLIS --text TEXT [--defer [--matter MATTER-ID] | --model-base URL --model NAME \
+                     [--key-file FILE] --timeout-seconds N]";
 
 fn refused(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())
@@ -102,13 +102,18 @@ struct Intake {
     person: PersonId,
     data: PathBuf,
     message: Message,
-    finder: ChatModel,
+    finder: Option<ChatModel>,
 }
 
 fn parse_intake(mut args: impl Iterator<Item = String>) -> Option<Intake> {
     let person = PersonId(args.next()?);
     let mut flags = BTreeMap::new();
+    let mut defer = false;
     while let Some(flag) = args.next() {
+        if flag == "--defer" && !defer {
+            defer = true;
+            continue;
+        }
         let value = args.next()?;
         if !matches!(
             flag.as_str(),
@@ -118,6 +123,7 @@ fn parse_intake(mut args: impl Iterator<Item = String>) -> Option<Intake> {
                 | "--author"
                 | "--at"
                 | "--text"
+                | "--matter"
                 | "--model-base"
                 | "--model"
                 | "--key-file"
@@ -128,39 +134,43 @@ fn parse_intake(mut args: impl Iterator<Item = String>) -> Option<Intake> {
             return None;
         }
     }
-    let required = [
-        "--data",
-        "--chat",
-        "--link",
-        "--author",
-        "--at",
-        "--text",
-        "--model-base",
-        "--model",
-        "--timeout-seconds",
-    ];
-    if !required.iter().all(|name| flags.contains_key(*name)) {
-        return None;
-    }
-    let seconds: u64 = flags.remove("--timeout-seconds")?.parse().ok()?;
-    if seconds == 0 {
-        return None;
-    }
-    Some(Intake {
-        message: Message {
-            chat: flags.remove("--chat")?,
-            link: flags.remove("--link")?,
-            author: flags.remove("--author")?,
-            at: flags.remove("--at")?.parse().ok()?,
-            text: flags.remove("--text")?,
+    let message = Message {
+        chat: flags.remove("--chat")?,
+        link: flags.remove("--link")?,
+        author: flags.remove("--author")?,
+        at: flags.remove("--at")?.parse().ok()?,
+        text: flags.remove("--text")?,
+        matter: if defer {
+            flags.remove("--matter")
+        } else {
+            None
         },
-        finder: ChatModel {
+    };
+    let finder = if defer {
+        if flags.len() != 1 {
+            return None;
+        }
+        None
+    } else {
+        let seconds = flags.remove("--timeout-seconds")?.parse().ok()?;
+        if seconds == 0 {
+            return None;
+        }
+        Some(ChatModel {
             base_address: flags.remove("--model-base")?,
             model: flags.remove("--model")?,
             key_file: flags.remove("--key-file").map(PathBuf::from),
             longest_wait: Duration::from_secs(seconds),
-        },
-        data: flags.remove("--data")?.into(),
+        })
+    };
+    let data = flags.remove("--data")?.into();
+    if !flags.is_empty() {
+        return None;
+    }
+    Some(Intake {
+        message,
+        finder,
+        data,
         person,
     })
 }
@@ -175,10 +185,12 @@ pub async fn intake(args: impl Iterator<Item = String>) -> io::Result<()> {
         finder,
     } = parse_intake(args).ok_or_else(|| io::Error::other(USAGE))?;
     let files = Files::open(&data)?;
-    let line = match messages::intake(&files, &person, &message, &finder)
-        .await
-        .map_err(refused)?
-    {
+    let outcome = match finder {
+        Some(finder) => messages::intake(&files, &person, &message, &finder).await,
+        None => messages::defer(&files, &person, &message),
+    };
+    let line = match outcome.map_err(refused)? {
+        Outcome::Queued => "queued for chat review".to_owned(),
         Outcome::Found(count) => format!("found {count}"),
         Outcome::Nothing => "nothing".to_owned(),
         Outcome::Taken => "already taken".to_owned(),
@@ -208,13 +220,23 @@ mod tests {
         let args = parse_intake(words(MESSAGE)).unwrap();
         assert_eq!(args.person, PersonId("invented-owner".into()));
         assert_eq!(args.message.at, 1_767_072_000_000);
-        assert_eq!(args.finder.model, "invented-model");
-        assert_eq!(args.finder.longest_wait, Duration::from_secs(5));
-        assert!(args.finder.key_file.is_none());
+        let finder = args.finder.unwrap();
+        assert_eq!(finder.model, "invented-model");
+        assert_eq!(finder.longest_wait, Duration::from_secs(5));
+        assert!(finder.key_file.is_none());
+        let queued = MESSAGE.split(" --model-base").next().unwrap();
+        assert!(
+            parse_intake(words(&format!("{queued} --defer")))
+                .unwrap()
+                .finder
+                .is_none()
+        );
+        assert!(parse_intake(words(&format!("{MESSAGE} --defer"))).is_none());
         assert_eq!(
             parse_intake(words(&format!("{MESSAGE} --key-file key")))
                 .unwrap()
                 .finder
+                .unwrap()
                 .key_file,
             Some(PathBuf::from("key"))
         );

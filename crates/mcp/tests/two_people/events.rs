@@ -122,7 +122,9 @@ async fn tasks_and_questions_stay_with_the_calling_person() {
         )
         .await;
     assert_eq!(start["result"]["resultType"], "task");
-    let id = start["result"]["task"]["taskId"].as_str().unwrap();
+    let id = start["result"]["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing top-level taskId: {start}"));
     let get = modern(json!({"taskId":id}));
     let (_, hidden) = boris.post("tasks/get", Some(id), get.clone()).await;
     assert_eq!(hidden["error"]["code"], -32602);
@@ -138,7 +140,12 @@ async fn tasks_and_questions_stay_with_the_calling_person() {
     .await
     .unwrap();
     assert_eq!(result["result"]["status"], "completed", "{result}");
-    assert!(result.to_string().contains("anna-secret-top"));
+    let content = result["result"]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing tool result: {result}"));
+    let body: Value = serde_json::from_str(content).unwrap();
+    assert!(body.to_string().contains("anna-secret-top"));
+    assert_eq!(body["meaning_search"], "disabled", "{body}");
 
     let ask = json!({"name":"finds","arguments":{"answer":"anna-secret-find"}});
     let (_, question) = anna

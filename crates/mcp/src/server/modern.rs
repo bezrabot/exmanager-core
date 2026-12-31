@@ -1,7 +1,7 @@
 //! Modern-only tasks and form callbacks. Tool implementations and legacy
 //! behavior stay in the shared tool router.
 
-use super::{ExManager, answer, book, caller, new_id, views};
+use super::{ExManager, book, caller, memory, new_id};
 use crate::book::Refusal;
 use exmanager_core::{Millis, matters::may_see, people::PersonId};
 use rmcp::ErrorData;
@@ -234,32 +234,17 @@ impl ExManager {
         let visibility: Visible = Arc::default();
         let read_visibility = visibility.clone();
         let task = self.modern.tasks.spawn(
-            TaskOptions::new().with_ttl_ms(Some(TTL as u64)),
+            TaskOptions::new()
+                .with_ttl_ms(Some(TTL as u64))
+                .with_poll_interval_ms(1_000),
             move |task| {
                 Box::pin(async move {
-                    let read = tokio::task::spawn_blocking(move || {
-                        let opened = match files.load(&person) {
-                            Ok(opened) => opened,
-                            Err(err) => return Ok(answer(Err(err), None, vec![])),
-                        };
-                        *read_visibility.lock().map_err(|_| busy())? = opened
-                            .book
-                            .matters
-                            .iter()
-                            .filter(|m| may_see(m, &person))
-                            .map(|m| m.id.0.clone())
-                            .collect();
-                        let matches = views::search(&opened.book, &person, &text);
-                        Ok(answer(
-                            Ok(json!({"count":matches.len(),"matters":matches})),
-                            views::hint(&opened.book, &person),
-                            opened.warnings,
-                        ))
-                    });
-                    tokio::select! {
-                        _ = task.cancelled() => Err(TaskExit::Cancelled),
-                        result = read => result.map_err(|_| busy())?,
-                    }
+                    let (result, visible) = tokio::select! {
+                        _ = task.cancelled() => return Err(TaskExit::Cancelled),
+                        result = memory::search(files, person, text, now) => result?,
+                    };
+                    *read_visibility.lock().map_err(|_| busy())? = visible;
+                    Ok(result)
                 })
             },
         );
