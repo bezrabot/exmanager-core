@@ -13,6 +13,7 @@ use url::Url;
 
 mod model;
 pub use model::ChatModel;
+pub(crate) use model::unfenced;
 
 /// One message as a connection delivers it; nothing else is read from a chat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +119,7 @@ fn finds(person: &PersonId, id: &str, link: &str, promises: &[String], now: Mill
             text: text.to_owned(),
             source: link.to_owned(),
             found_at: now,
+            meeting: None,
             answer: None,
         })
         .map(FindChange::New)

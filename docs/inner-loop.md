@@ -21,8 +21,8 @@ connection queues incoming messages with the existing `message-intake`
 command using `--defer` **instead of** the model options. No text from an
 undecided or refused chat is queued. A low-cost model reviews each pending
 message without tools or conversation history; only that message is
-given to the model. If the connection already knows which visible matter the message
-is about, it can supply \`--defer --matter MATTER-ID\` at intake. Otherwise
+given to the model. If the connection already knows which visible matter
+the message is about, it can supply `--defer --matter MATTER-ID` at intake. Otherwise
 the review is counted without a matter; promise finding does not guess a
 matter. The same MCP tool submits the findings, rechecks chat
 consent and marks the link taken. An outer agent may review it sooner
@@ -69,7 +69,7 @@ their approved chat messages.
    the systemd user service. The loop needs no other person's access.
 
 2. Set up [the model gateway](#token-usage-and-limits), including the loop’s
-   private \`gateway.key\`.
+   private `gateway.key`.
 
 3. Link the templates once from the installed checkout, then enable only
    the intended instance:
@@ -93,20 +93,20 @@ give ordinary users or spending administrators filesystem access to these
 directories. The administrator receives the report, not the gateway
 database, worker files, or model keys.
 
-1. Create \`~/.local/state/exmanager-core/model-gateway\` with mode 0700 and
-   a \`settings.json\` inside with mode 0600. For example:
+1. Create `~/.local/state/exmanager-core/model-gateway` with mode 0700 and
+   a `settings.json` inside with mode 0600. For example:
 
-   \`\`\`json
+   ```json
    {
      "administrator": "invented-admin",
      "people": {
        "invented-person": {"key": "replace-with-a-private-key", "token_limit": 100000}
      }
    }
-   \`\`\`
+   ```
 
 2. Give each person a different random gateway key. Put that person's key
-   in \`gateway.key\` in their FastAgent home, mode 0600. This is separate
+   in `gateway.key` in their FastAgent home, mode 0600. This is separate
    from the model provider key. The gateway matches the key to the person
    returned by the signed-in MCP session, not a name supplied by the
    message or by the model.
@@ -125,12 +125,12 @@ loop, not to independent clients or direct provider calls.
 Run a report as the service operator, using the person's or the spending
 administrator's normal MCP sign-in in a **trusted** FastAgent home:
 
-\`\`\`sh
+```sh
 WORKER="$PWD/bin/current/inner-loop.py"
 GATEWAY="$HOME/.local/state/exmanager-core/model-gateway"
 "$LOOP_VENV/bin/python" "$WORKER" "$LOOP_HOME" --gateway "$GATEWAY" --report person
 "$LOOP_VENV/bin/python" "$WORKER" "$ADMIN_HOME" --gateway "$GATEWAY" --report admin
-\`\`\`
+```
 
 The spending administrator sees person totals and sums for currently shared
 matters they can see. All other attributed usage is one sum, with no private
@@ -138,15 +138,43 @@ titles, IDs or run details. Reviews without a known matter are counted
 separately. The person's report only includes their own spending, uses
 their current matter access, and can be given to that person alone.
 
-Each run is first written to \`runs.sqlite3\` as unconfirmed. If the process
+Each run is first written to `runs.sqlite3` as unconfirmed. If the process
 dies or the model does not report usage, that person's next model call is
 blocked rather than treated as free. With that person's worker stopped,
-list run IDs with \`--gateway "$GATEWAY" --unconfirmed\`, then use
-\`--gateway "$GATEWAY" --resolve RUN_ID TOKENS\` with the verified usage
-(0 only for a known unbilled run). To undo that correction, use \`unknown\`
+list run IDs with `--gateway "$GATEWAY" --unconfirmed`, then use
+`--gateway "$GATEWAY" --resolve RUN_ID TOKENS` with the verified usage
+(0 only for a known unbilled run). To undo that correction, use `unknown`
 instead of a token count, or restore the previous verified count. Back up
 the private settings and SQLite file with passes stopped; keep them on
 rollback so upgrading again does not reset spending.
+
+## Private morning preview for an invented person
+
+The preview is off unless `morning-test.json` exists in the dedicated
+invented person's private FastAgent home (mode `0700`). Sign in to MCP
+as that invented person, using an isolated data root. Example settings:
+
+```json
+{"person": "invented-orbit", "timezone": "Europe/Moscow"}
+```
+
+The person ID must start with `invented-`; the time zone is an IANA
+name. The existing timer checks the preview on passes between 06:00
+and 10:00 local time (end exclusive). Missed mornings are not backfilled.
+The pass reads `list_matters` over MCP and only considers current open
+matters watched by the configured person. It picks one focus, prioritizes
+due and overdue matters, distinguishes work that is waiting, and may
+name one undated matter to leave for later. Previous notes help vary the
+focus and phrasing. If there are no open matters or the proposed note
+would repeat one already delivered, the preview stays silent.
+
+Delivery is one local file `morning-test-inbox/YYYY-MM-DD.json` in that
+home. Read its `text` field there. It is not the regular reminder inbox
+and is not sent to a chat, a model provider, or the service journal.
+Concurrent runs and retries cannot overwrite a delivered date. To
+disable the preview, remove `morning-test.json`; the normal loop still
+runs. Remove or move the private inbox to undo the preview files.
+Do not enable it for real accounts or connect this inbox to a real chat.
 
 ## Disable or replace
 
@@ -168,7 +196,7 @@ scheduler. Use a distinct stable agent ID for a different agent and the
 same MCP tools; there is no internal loop API or privileged data path.
 Before rolling back, stop the loop and finish reviewing queued messages
 or take a private backup: an older build may drop unknown queue fields
-when rewriting a chat list. When rolling back to a release before the gateway, restore the matching
-unit template before re-enabling a timer; otherwise the file condition
+when rewriting a chat list. When rolling back to a release before the
+gateway, restore the matching unit template before re-enabling a timer; otherwise the file condition
 skips it. An old worker has no spending limit, so leave it off if the
 limit must stay in force.

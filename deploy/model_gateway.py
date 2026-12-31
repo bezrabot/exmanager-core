@@ -74,7 +74,7 @@ class Gateway:
     def __exit__(self, *_):
         self.db.close()
 
-    def authorize(self, person, key):
+    def _limit(self, person, key):
         account = self.settings["people"].get(person)
         if not account or not key or not hmac.compare_digest(
             account["key"].encode(), key.encode()
@@ -85,7 +85,7 @@ class Gateway:
             raise ValueError("token_limit must be a nonnegative integer")
         return limit
 
-    def begin(self, person, limit, matter):
+    def _begin(self, person, limit, matter):
         # Commit before the call. Concurrent passes for this person cannot both
         # spend the same allowance, and a crash cannot silently erase a run.
         with self.db:
@@ -112,13 +112,14 @@ class Gateway:
             if updated.rowcount != 1:
                 raise ValueError("unknown run")
 
-    async def send(self, reviewer, person, limit, message):
+    async def send(self, reviewer, person, key, message):
+        limit = self._limit(person, key)
         usage = reviewer.usage_accumulator
         if usage is None:
             raise GatewayStop("This model does not report token usage. No model call was made.")
         start = len(usage.turns)
         payload = {field: value for field, value in message.items() if field != "matter"}
-        run_id = self.begin(person, limit, message.get("matter"))
+        run_id = self._begin(person, limit, message.get("matter"))
         try:
             reply = await reviewer.send(json.dumps(payload, ensure_ascii=False))
         finally:

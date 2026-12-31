@@ -33,6 +33,7 @@ pub(crate) fn two_people() -> Book {
             text: "Call the plumber".into(),
             source: "chat 1".into(),
             found_at: 5,
+            meeting: None,
             answer: None,
         }],
     }
@@ -70,6 +71,49 @@ fn a_hidden_matter_is_refused_like_a_missing_one() {
         add(&book, &boris, "x".into(), into_hidden),
         Err(Refusal::NotFound("a-top".into()))
     );
+}
+
+#[test]
+fn wait_edits_validate_matter_targets_without_revealing_hidden_ones() {
+    let book = two_people();
+    let boris = person("boris");
+    let for_matter = |id: &str| vec![Wait::Matter(MatterId(id.into()))];
+    for id in ["a-top", "missing"] {
+        let waits = for_matter(id);
+        assert!(matches!(
+            validate_waits(&book, &boris, &waits),
+            Err(Refusal::NotFound(_))
+        ));
+    }
+    let waits = vec![
+        Wait::Matter(MatterId("shared".into())),
+        Wait::Until(42),
+        Wait::AnswerFrom(boris.clone()),
+    ];
+    let edit = change(
+        &book,
+        &boris,
+        "b-top",
+        Change {
+            waits_for: Some(waits.clone()),
+            ..Change::default()
+        },
+    )
+    .unwrap();
+    let booked = applied(&book, &edit);
+    let unchanged = change(&booked, &boris, "b-top", Change::default()).unwrap();
+    assert_eq!(unchanged.matters[0].1.waits_for, waits);
+    let cleared = change(
+        &booked,
+        &boris,
+        "b-top",
+        Change {
+            waits_for: Some(vec![]),
+            ..Change::default()
+        },
+    )
+    .unwrap();
+    assert!(cleared.matters[0].1.waits_for.is_empty());
 }
 
 #[test]

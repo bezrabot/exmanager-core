@@ -507,7 +507,7 @@ pub(crate) fn at(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
     }
 }
 
-pub(crate) fn read_text(path: &Path) -> Result<Option<String>> {
+pub fn read_text(path: &Path) -> Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => fs::read_to_string(path).map(Some).map_err(at(path)),
         Ok(_) => Err(at(path)(io::Error::new(

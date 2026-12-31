@@ -52,7 +52,7 @@ fn endpoint(base_address: &str) -> Result<Url, Refusal> {
 /// The answer itself, without the markdown code fence a cheap model likes to
 /// add. Inside the fence the first word is the language tag; it is dropped
 /// only when the answer does not start with `{`.
-fn unfenced(content: &str) -> &str {
+pub(crate) fn unfenced(content: &str) -> &str {
     let text = content.trim();
     let Some(inner) = text
         .strip_prefix("```")
@@ -69,14 +69,18 @@ fn unfenced(content: &str) -> &str {
         .map_or(inner, |(_, rest)| rest.trim())
 }
 
-/// The promises in the first choice of the answer. Anything else is an error,
-/// so a broken reply never becomes a find.
-fn promises(body: &[u8]) -> Result<Vec<String>, Refusal> {
+fn first_answer(body: &[u8]) -> Result<String, Refusal> {
     let invalid = || refuse("The model server returned an invalid answer.");
     let answer: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
-    let content = answer["choices"][0]["message"]["content"]
+    answer["choices"][0]["message"]["content"]
         .as_str()
-        .ok_or_else(invalid)?;
+        .map(str::to_owned)
+        .ok_or_else(invalid)
+}
+
+/// The promises from the answer. A broken reply never becomes a find.
+fn promises(content: &str) -> Result<Vec<String>, Refusal> {
+    let invalid = || refuse("The model server returned an invalid answer.");
     let parsed: Value = serde_json::from_str(unfenced(content)).map_err(|_| invalid())?;
     let list = parsed["promises"].as_array().ok_or_else(invalid)?;
     Ok(list
@@ -96,22 +100,18 @@ fn transport(error: reqwest::Error) -> Refusal {
     })
 }
 
-impl PromiseFinder for ChatModel {
-    async fn find(&self, message: &Message) -> Result<Vec<String>, Refusal> {
+impl ChatModel {
+    pub(crate) async fn complete(&self, system: &str, user: &str) -> Result<String, Refusal> {
         if self.model.trim().is_empty() {
             return Err(refuse("No model was configured."));
         }
         let url = endpoint(&self.base_address)?;
-        let time = chrono::DateTime::from_timestamp_millis(message.at)
-            .map_or_else(|| message.at.to_string(), |time| time.to_rfc3339());
         let body = json!({
             "model": self.model,
             "temperature": 0,
             "messages": [
-                {"role": "system", "content": SYSTEM},
-                {"role": "user", "content": format!(
-                    "From: {}\nTime: {time}\nText: {}", message.author, message.text
-                )},
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
             ]
         });
         let mut request = Client::builder()
@@ -135,7 +135,19 @@ impl PromiseFinder for ChatModel {
                 response.status().as_u16()
             )));
         }
-        promises(&response.bytes().await.map_err(transport)?)
+        first_answer(&response.bytes().await.map_err(transport)?)
+    }
+}
+
+impl PromiseFinder for ChatModel {
+    async fn find(&self, message: &Message) -> Result<Vec<String>, Refusal> {
+        let time = chrono::DateTime::from_timestamp_millis(message.at)
+            .map_or_else(|| message.at.to_string(), |time| time.to_rfc3339());
+        let user = format!(
+            "From: {}\nTime: {time}\nText: {}",
+            message.author, message.text
+        );
+        promises(&self.complete(SYSTEM, &user).await?)
     }
 }
 
@@ -188,18 +200,18 @@ mod tests {
     #[test]
     fn promises_come_from_the_first_choice_as_trimmed_strings() {
         let answer = |content: &str| {
-            serde_json::to_vec(&json!({"choices": [{"message": {"content": content}}]})).unwrap()
+            let body = serde_json::to_vec(&json!({"choices": [{"message": {"content": content}}]}))
+                .unwrap();
+            promises(&first_answer(&body)?)
         };
         assert_eq!(
-            promises(&answer(
-                r#"{"promises": [" first invented promise ", "", 7, "second"]}"#
-            )),
+            answer(r#"{"promises": [" first invented promise ", "", 7, "second"]}"#),
             Ok(vec![
                 "first invented promise".to_owned(),
                 "second".to_owned()
             ])
         );
-        assert_eq!(promises(&answer(r#"{"promises": []}"#)), Ok(vec![]));
+        assert_eq!(answer(r#"{"promises": []}"#), Ok(vec![]));
         // A cheap model often wraps the answer in a fence; that is still an answer.
         for fenced in [
             "```json\n{\"promises\": [\"fenced invented promise\"]}\n```",
@@ -207,15 +219,18 @@ mod tests {
             "```json {\"promises\": [\"fenced invented promise\"]} ```",
         ] {
             assert_eq!(
-                promises(&answer(fenced)),
+                answer(fenced),
                 Ok(vec!["fenced invented promise".to_owned()]),
                 "{fenced}"
             );
         }
-        assert_eq!(
-            promises(&answer("```json\n{\"promises\": []}\n```")),
-            Ok(vec![])
-        );
+        assert_eq!(answer("```json\n{\"promises\": []}\n```"), Ok(vec![]));
+        for body in [
+            br#"{"choices":[]}"#.as_slice(),
+            br#"{"choices":[{"message":{}}]}"#,
+        ] {
+            assert!(first_answer(body).is_err());
+        }
         for invalid in [
             "```json\nnot json\n```",
             "```",
@@ -228,7 +243,7 @@ mod tests {
             r#"{"choices": [{"message": {"content": "not json"}}]}"#,
             r#"{"choices": [{"message": {"content": "{\"other\": []}"}}]}"#,
         ] {
-            assert!(promises(&answer(invalid)).is_err(), "{invalid}");
+            assert!(answer(invalid).is_err(), "{invalid}");
         }
     }
 }

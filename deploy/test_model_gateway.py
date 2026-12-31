@@ -46,8 +46,6 @@ class SpendAndLimits(unittest.IsolatedAsyncioTestCase):
                 messages = [{"link": str(i), "matter": matter} for i, matter in enumerate(matters)]
 
                 async def mcp(_client, tool, args):
-                    if tool == "what_to_say_now":
-                        return {"posted": []}
                     if args:
                         messages[:] = [row for row in messages if row["link"] != args["link"]]
                         return {"reviewed": True}
@@ -95,16 +93,17 @@ class SpendAndLimits(unittest.IsolatedAsyncioTestCase):
             missing_usage = Reviewer([None])
             with Gateway(root) as gateway:
                 with self.assertRaisesRegex(GatewayStop, "does not have the model gateway key"):
-                    gateway.authorize("alpha", "fixture-beta")
+                    await gateway.send(missing_usage, "alpha", "fixture-beta", {"link": "invented"})
+                self.assertEqual(missing_usage.calls, 0)
                 with self.assertRaisesRegex(GatewayStop, "did not report token usage"):
-                    await gateway.send(missing_usage, "alpha", 8, {"link": "invented"})
+                    await gateway.send(missing_usage, "alpha", "fixture-alpha", {"link": "invented"})
 
             reviewer = Reviewer([3])
             with Gateway(root) as gateway:
                 with self.assertRaisesRegex(GatewayStop, "unconfirmed usage"):
-                    await gateway.send(reviewer, "alpha", 8, {"link": "invented"})
+                    await gateway.send(reviewer, "alpha", "fixture-alpha", {"link": "invented"})
                 self.assertEqual(reviewer.calls, 0)
                 gateway.resolve(gateway.unconfirmed()[0]["id"], 0)
-                await gateway.send(reviewer, "alpha", 8, {"link": "invented"})
+                await gateway.send(reviewer, "alpha", "fixture-alpha", {"link": "invented"})
                 self.assertEqual(reviewer.calls, 1)
                 self.assertEqual(gateway.unconfirmed(), [])

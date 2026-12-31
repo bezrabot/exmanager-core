@@ -26,6 +26,10 @@ Three: **person**, **group**, **matter**. The rest follows from links.
 
 Two links between matters: *within* (one matter above, any depth) and *waits for* (many matters, a date, or somebody's answer). A circle is shown to the person with the question which link to remove; other work goes on.
 
+Over MCP, `add_matter` and `change_matter` accept `waits_for`, an array such as `[{"kind":"matter","value":"matter-id"},{"kind":"until","value":1798632000000},{"kind":"answer_from","value":"person-id"}]`. The date is in UTC milliseconds. Changing the array replaces it; omit it to keep the waits, or pass `[]` to remove them. Use `undo_last` to take back the change. Remove an answer wait when the answer comes.
+
+Matter results show `startable`: an open matter can start if it has no visible open prerequisite, future date or pending answer. Missing and hidden matter links do not block from the caller's point of view. A visible wait cycle stays in the record and is shown as a chain with a question about which link to remove.
+
 - Any matter can be split at any time, a subtree can move or become a project; sources and history stay.
 - Today shows only steps that can be done now, each with its path.
 - No percentages: show what is left, what holds it and for how many days nothing moved.
@@ -65,7 +69,7 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 
 - Markdown storage is *built*. Each matter, person and group has one `<id>.md` file in its own entity type's folder. A move changes `within`, not the file name. YAML front matter between `---` lines holds the record's fields; the Markdown below is for goal, decisions, next step and other notes. The store preserves unknown YAML values and the exact Markdown body on rewrite; it may normalize front-matter formatting.
 - The `matters-in-files` crate reads a caller-supplied local folder and reports broken files without dropping valid ones. It checks for changes since reading, writes records atomically and keeps prior contents in `.history` in the same folder. Undo restores the latest program change without overwriting a hand edit; undo itself can be undone. Keep `.history` under the same access controls as the records. The caller supplies an already-authorized folder; encryption and access control are separate steps.
-- Exact search (GrepMesh) is required. Search by meaning runs beside it with about two seconds to answer; without it the agent goes on and says so.
+- Exact search (GrepMesh) is required. *Built*: [MCP search by meaning](search-by-meaning.md) runs beside it with about two seconds for the meaning worker. Exact results come first. Without the meaning worker the answer still comes and says so.
 - Every find has a source and a date; a guess differs from a confirmed fact.
 - Each person has an encrypted folder and key on the server, opened only for that person's processes, with their own search inside. Index and vectors lie in the same folder. A shared group has its own folder. Tried with two invented people: [private-folder-trial.md](private-folder-trial.md).
 - The server's owner with full rights can still reach an open folder on purpose; this protects from accidents, other agents and lost disks.
@@ -83,4 +87,4 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 4. The MCP server with sign-in: two people, nobody sees the other's private matters.
 5. Chats from UserIO and the finding of promises. Consent of the people in a chat comes first.
 6. Reminders and the morning message, the Telegram account with buttons (tested in a test chat).
-7. The page; its look is shown as pictures before the code.
+7. *Built*: one [page for the signed-in person](sign-in.md#страница-дел), with ready work, the visible project tree, waiting, and private reminder settings. Closing and undo use the same commands and vault as MCP.
