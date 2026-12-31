@@ -1,0 +1,50 @@
+#!/bin/sh
+# The timer's command with fake GitHub, systemd and web: a good release stays,
+# a silent one is taken back and not tried again.
+set -eu
+script=$(cd "$(dirname "$0")" && pwd)/exmanager.sh
+HOME=$(mktemp -d)
+export HOME
+trap 'rm -rf "$HOME"' EXIT
+project=$HOME/agents-projects/exmanager-core
+fakes=$HOME/fakes
+mkdir -p "$fakes" "$project/config" "$project/deploy" "$project/bin/releases/aaaaaaaaaaaa" \
+    "$project/bin/releases/bbbbbbbbbbbb" "$project/bin/releases/cccccccccccc"
+cp "$script" "$(dirname "$script")"/*.service "$(dirname "$script")"/*.timer "$project/deploy/"
+printf 'EXMANAGER_ISSUER=https://invented.example\nEXMANAGER_PORT=1\n' > "$project/config/local.env"
+for r in aaaaaaaaaaaa bbbbbbbbbbbb cccccccccccc; do
+    : > "$project/bin/releases/$r/exmanager-mcp"
+    chmod +x "$project/bin/releases/$r/exmanager-mcp"
+done
+ln -s releases/aaaaaaaaaaaa "$project/bin/current"
+fake() { printf '#!/bin/sh\n%s\n' "$2" > "$fakes/$1"; chmod +x "$fakes/$1"; }
+fake gh 'case "$*" in *"repo view"*) echo invented/repo ;; *) cat "$HOME/newest" ;; esac'
+fake git 'exit 0'
+fake publish 'echo https://invented.example'
+fake systemctl 'case "$*" in *link*) mkdir -p "$HOME/.config/systemd/user"; ln -sf "$3" "$HOME/.config/systemd/user/" ;; esac'
+# release cccccccccccc does not answer
+fake curl 'case "$(readlink "$HOME/agents-projects/exmanager-core/bin/current")" in
+*cccc*) echo 502 ;;
+*) case "$*" in */mcp) echo 401 ;; *) echo 200 ;; esac ;;
+esac'
+PATH=$fakes:$PATH
+export PATH EXMANAGER_HEALTH_PAUSE=0
+auto() { sh "$project/deploy/exmanager.sh" auto; }
+current() { readlink "$project/bin/current"; }
+
+echo bbbbbbbbbbbbbbbb > "$HOME/newest"
+auto
+[ "$(current)" = releases/bbbbbbbbbbbb ]
+
+echo cccccccccccccccc > "$HOME/newest"
+if auto; then echo "a silent release was accepted" >&2; exit 1; fi
+[ "$(current)" = releases/bbbbbbbbbbbb ]
+auto
+[ "$(current)" = releases/bbbbbbbbbbbb ]
+
+# a release taken back by hand stays away
+sh "$project/deploy/exmanager.sh" rollback
+echo bbbbbbbbbbbbbbbb > "$HOME/newest"
+auto
+[ "$(current)" = releases/aaaaaaaaaaaa ]
+echo "auto install: ok"

@@ -143,6 +143,12 @@ runs on that machine. `install` opens the public name once with `publish
 NAME PORT`, whose edge passes every path of that one name to the server
 and leaves the browser's `Origin` as it is.
 
+The server installs every green `main` by itself: the
+`exmanager-core-auto.timer` runs `deploy/exmanager.sh auto` every minute.
+A release whose public page or `/mcp` does not answer is taken back and not
+tried again; so is one removed by `rollback`. To try it again, delete its
+line from `.tmp/auto.skip`.
+
 ## Страница дел
 
 Откройте обычный адрес сервера в браузере и вставьте личную ссылку-приглашение.
