@@ -174,11 +174,13 @@ impl Client {
             }
             Protocol::Old => {}
             Protocol::New => {
-                params["_meta"] = json!({
-                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-                    "io.modelcontextprotocol/clientCapabilities": {}
-                });
+                if params["_meta"].is_null() {
+                    params["_meta"] = json!({
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+                        "io.modelcontextprotocol/clientCapabilities": {}
+                    });
+                }
                 request = request
                     .header("MCP-Protocol-Version", "2026-07-28")
                     .header("Mcp-Method", method);
@@ -566,6 +568,9 @@ mod memory;
 mod restart;
 #[path = "two_people/take.rs"]
 mod take;
+
+#[path = "two_people/events.rs"]
+mod events;
 
 #[path = "two_people/waits.rs"]
 mod waits;

@@ -22,6 +22,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 17. 31 December 2026: Run the inner loop and deliver the morning message through the owner's existing UserIO Telegram connection; install and roll back its user units with the ExManager deploy script.
 
+18. 31 December 2026: Use the modern MCP protocol for subscriptions and matter events, long-running work, and asking the person from a tool when the client supports it. Keep all existing tools for older clients.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.

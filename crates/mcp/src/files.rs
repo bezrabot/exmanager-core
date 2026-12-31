@@ -410,6 +410,44 @@ impl Opened<'_> {
         }
     }
 
+    /// Extract only answered occasion keys for currently visible matters.
+    pub(crate) fn answered_occasions(&self) -> Vec<(String, String)> {
+        use exmanager_core::occasions::Standing;
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut owners: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for matter in self.book.matters.iter().filter(|m| may_see(m, self.person)) {
+            owners
+                .entry(&matter.watcher)
+                .or_default()
+                .insert(&matter.id);
+        }
+        owners
+            .into_iter()
+            .flat_map(|(watcher, visible)| {
+                self.journal_for(watcher)
+                    .ok()
+                    .and_then(|history| {
+                        OccasionStore::new(history.parent()?.join("matters"))
+                            .records()
+                            .ok()
+                    })
+                    .into_iter()
+                    .flat_map(|records| records.value)
+                    .filter(move |r| {
+                        visible.contains(&r.occasion.matter)
+                            && matches!(
+                                r.standing,
+                                Standing::Said {
+                                    answer: Some(_),
+                                    ..
+                                }
+                            )
+                    })
+                    .map(|r| (r.occasion.matter.0, r.occasion.reason))
+            })
+            .collect()
+    }
+
     fn occasion_store(&self) -> Result<OccasionStore, Refusal> {
         let vault = self.own_history()?.parent().expect("history is in vault");
         Ok(OccasionStore::new(vault.join("matters")))
