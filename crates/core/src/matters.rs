@@ -35,6 +35,27 @@ pub enum State {
     Dropped,
 }
 
+/// The last read-back of a shared item in the watcher's own Herder topic.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HerderWork {
+    pub link: String,
+    pub topic: String,
+    pub item: String,
+    pub state: WorkState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkState {
+    Open,
+    Active,
+    Blocked,
+    Done,
+    Cancelled,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Matter {
     pub id: MatterId,
@@ -53,6 +74,8 @@ pub struct Matter {
     /// A link to the message or call it came from.
     pub source: Option<String>,
     pub state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub herder: Option<HerderWork>,
 }
 
 /// Somebody does it for somebody else.
@@ -97,6 +120,7 @@ mod tests {
             due: Some(100),
             source: None,
             state: State::Open,
+            herder: None,
         }
     }
 

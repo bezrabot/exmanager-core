@@ -218,6 +218,7 @@ mod tests {
             due: None,
             source: None,
             state: State::Open,
+            herder: None,
         };
         let shared = Matter {
             id: MatterId("shared".into()),

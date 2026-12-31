@@ -274,6 +274,7 @@ mod tests {
                 due: None,
                 source: None,
                 state: State::Open,
+                herder: None,
             };
             Candidate {
                 path: path.into(),
