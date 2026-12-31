@@ -7,10 +7,13 @@ import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.parse import parse_qs, quote, urlsplit
 
 from model_gateway import Gateway, GatewayStop
 from morning_delivery import morning_window, post_morning
@@ -21,6 +24,41 @@ INSTRUCTION = (
     "Do not infer promises from requests or speculation. Reply in the message's language. "
     "Output only a JSON array of short promise strings, or [] if there are none."
 )
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # The redirect to the listener is the answer itself; the invitation goes nowhere else.
+
+
+def fetch(request):
+    return urllib.request.build_opener(_NoRedirect()).open(request, timeout=30)
+
+
+def consent(fetch, authorization_url, invitation):
+    """Play the person at the sign-in page: agree once, then hand the code to the loopback listener."""
+    page = urlsplit(authorization_url)
+    origin = f"{page.scheme}://{page.netloc}"
+    request = urllib.request.Request(
+        f"{origin}/authorize", data=f"invitation={quote(invitation, safe='')}&{page.query}".encode(),
+        headers={"Origin": origin}, method="POST",
+    )
+    try:
+        fetch(request)
+        location = ""
+    except urllib.error.HTTPError as answer:
+        location = answer.headers.get("Location", "") if 300 <= answer.code < 400 else ""
+    callback = urlsplit(location)
+    if callback.hostname != "127.0.0.1" or "code" not in parse_qs(callback.query):
+        raise ValueError("the sign-in page did not accept the invitation")
+    fetch(urllib.request.Request(location))
+
+
+def failure_line(error):
+    """Say which step failed, without a URL, a token or a person's data."""
+    if type(error).__name__ == "AuthorizationRequiredError":
+        return "MCP sign-in is required: sign in again as this person (docs/inner-loop.md, Enable on the installed server)."
+    return f"Inner loop command failed ({type(error).__name__}); check the private gateway, FastAgent configuration and MCP sign-in."
 
 
 def promises(reply):
@@ -183,8 +221,42 @@ async def run(home, gateway, mode):
     async def reviewer():
         pass
 
+    if mode == "sign-in":
+        return await sign_in(fast, sys.stdin.readline().strip())
     with suppress_interactive_oauth():
         return await run_signed_in(fast, home, gateway, mode, key_file if review_enabled else None)
+
+
+async def sign_in(fast, invitation):
+    """Sign in through FastAgent's own flow, so the keyring keeps a refresh token for the passes."""
+    import httpx2 as httpx
+    from fast_agent.mcp.gen_client import gen_client
+    from fast_agent.mcp.oauth_client import build_oauth_provider
+
+    seen = {}
+
+    async def event(notice):
+        if notice.event_type == "authorization_url":
+            seen["url"] = notice.url
+        elif notice.event_type == "wait_start" and "url" in seen:
+            # The loopback listener is up; this machine plays the person who agrees.
+            await asyncio.to_thread(consent, fetch, seen["url"], invitation)
+
+    async with fast.run():
+        registry = fast.context.server_registry
+        server = registry.get_server_config("exmanager")
+        if server is None or server.management != "client" or server.transport != "http":
+            raise ValueError("configure a client-managed HTTP MCP server named exmanager")
+        provider = build_oauth_provider(
+            server, event_handler=event, emit_console_output=False, allow_paste_fallback=False,
+        )
+        # Any request without a token starts the sign-in; the answer itself does not matter.
+        async with httpx.AsyncClient(auth=provider) as client:
+            await client.post(server.url, content=b"{}")
+        async with gen_client("exmanager", registry) as client:
+            person = (await call(client, "list_matters", {"all_states": True}))["person"]
+    print(f"Signed in as {person}.", flush=True)
+    return True
 
 
 async def run_signed_in(fast, home, gateway, mode, key_file):
@@ -267,6 +339,7 @@ def main():
     parser.add_argument("--gateway", required=True, type=Path, help="private gateway directory")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--report", choices=["person", "admin"])
+    action.add_argument("--sign-in", action="store_true", help="sign the home in; read the invitation link from stdin")
     action.add_argument("--unconfirmed", action="store_true")
     action.add_argument("--resolve", nargs=2, metavar=("RUN_ID", "TOKENS_OR_UNKNOWN"))
     args = parser.parse_args()
@@ -274,7 +347,8 @@ def main():
         parser.error("a FastAgent home is required for the loop or a report")
     try:
         if not (args.resolve or args.unconfirmed):
-            return 0 if asyncio.run(run(args.home.resolve(), args.gateway.resolve(), args.report or "run")) else 1
+            mode = args.report or ("sign-in" if args.sign_in else "run")
+            return 0 if asyncio.run(run(args.home.resolve(), args.gateway.resolve(), mode)) else 1
         with Gateway(args.gateway.resolve()) as gateway:
             if args.unconfirmed:
                 print(json.dumps(gateway.unconfirmed()))
@@ -289,8 +363,8 @@ def main():
     except GatewayStop as error:
         print(error, file=sys.stderr)
         return 1
-    except Exception:
-        print("Inner loop command failed; check the private gateway, FastAgent configuration and MCP sign-in.", file=sys.stderr)
+    except Exception as error:
+        print(failure_line(error), file=sys.stderr)
         return 1
 
 

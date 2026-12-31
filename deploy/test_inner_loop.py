@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from tempfile import TemporaryDirectory
 import unittest
+import urllib.error
 from pathlib import Path
 
 
@@ -18,6 +19,53 @@ class PromiseParsing(unittest.TestCase):
         for invalid in ["not JSON", '{"promises":[]}', '[""]', "[42]"]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 inner_loop.promises(invalid)
+
+
+class HeadlessSignIn(unittest.TestCase):
+    url = "https://exmanager.invalid/authorize?state=s&code_challenge=invented"
+
+    def test_the_invitation_consents_once_and_hands_the_code_to_the_loopback_listener(self):
+        calls = []
+
+        def open_url(request):
+            calls.append(request)
+            if request.full_url.startswith("https://"):
+                raise urllib.error.HTTPError(request.full_url, 303, "See other", {
+                    "Location": "http://127.0.0.1:3030/callback?code=invented&state=s",
+                }, None)
+
+        inner_loop.consent(open_url, self.url, "https://exmanager.invalid/signin#invented-key")
+        self.assertEqual([(request.get_method(), request.full_url, request.get_header("Origin")) for request in calls], [
+            ("POST", "https://exmanager.invalid/authorize", "https://exmanager.invalid"),
+            ("GET", "http://127.0.0.1:3030/callback?code=invented&state=s", None),
+        ])
+        self.assertEqual(
+            calls[0].data,
+            b"invitation=https%3A%2F%2Fexmanager.invalid%2Fsignin%23invented-key&state=s&code_challenge=invented",
+        )
+
+    def test_a_refused_sign_in_never_reaches_the_listener(self):
+        for status, location in ((400, "https://exmanager.invalid/signin"), (303, "https://else.invalid/cb?code=x")):
+            calls = []
+
+            def open_url(request):
+                calls.append(request)
+                raise urllib.error.HTTPError(request.full_url, status, "refused", {"Location": location}, None)
+
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                inner_loop.consent(open_url, self.url, "https://exmanager.invalid/signin#spent")
+            self.assertEqual(len(calls), 1)
+
+    def test_the_journal_names_the_failed_sign_in_and_nothing_private(self):
+        class AuthorizationRequiredError(Exception):
+            pass
+
+        line = inner_loop.failure_line(AuthorizationRequiredError("secret url and token"))
+        self.assertIn("sign in again", line)
+        self.assertNotIn("secret", line)
+        line = inner_loop.failure_line(OSError("secret path"))
+        self.assertIn("OSError", line)
+        self.assertNotIn("secret", line)
 
 
 def matter(id, title, *, due=None, waits=(), watcher="invented-orbit", state="open"):

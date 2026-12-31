@@ -62,12 +62,26 @@ their approved chat messages.
    ```
 
    Use the installed MCP URL and provision the person's model credentials
-   in that home using FastAgent's normal provider setup. Run FastAgent
-   once interactively with that same home and server
-   (`"$LOOP_VENV/bin/fast-agent" --home "$LOOP_HOME" go -c "$LOOP_HOME/fast-agent.yaml" --servers exmanager`).
-   Complete [ExManager sign-in](sign-in.md) as this person and check that
-   the OAuth session is persisted by FastAgent's keyring and available to
-   the systemd user service. The loop needs no other person's access.
+   in that home using FastAgent's normal provider setup. Sign the home in
+   with an invitation from the same environment the passes run in, because
+   the keyring of the systemd user service is what they read:
+
+   ```sh
+   WORKER="$PWD/bin/current/inner-loop.py"
+   GATEWAY="$HOME/.local/state/exmanager-core/model-gateway"
+   deploy/exmanager.sh invite INVENTED-ID | systemd-run --user --quiet --pipe --wait --collect \
+     -p WorkingDirectory="$LOOP_HOME" -p UMask=0077 \
+     "$LOOP_VENV/bin/python" "$WORKER" "$LOOP_HOME" --gateway "$GATEWAY" --sign-in
+   ```
+
+   This plays the person at [ExManager sign-in](sign-in.md) from the server
+   and keeps the refresh token in the keyring, so every later pass renews the
+   sign-in by itself. An access token alone lasts ten minutes; a pass that
+   reports `MCP sign-in is required` has lost its refresh token (a revoked
+   person, or thirty days without a pass) and needs this command again. Run
+   it for one home at a time and never while a pass is running: reusing a
+   spent refresh token ends that sign-in. The loop needs no other person's
+   access.
 
 2. To review chats, set up [the model gateway](#token-usage-and-limits)
    and the private \`gateway.key\`. Without it the loop still handles
