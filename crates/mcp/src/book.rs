@@ -4,7 +4,7 @@
 //! like one that does not exist.
 
 use exmanager_core::Millis;
-use exmanager_core::matters::{Matter, MatterId, Party, State, may_see};
+use exmanager_core::matters::{Matter, MatterId, Party, State, Wait, may_see};
 use exmanager_core::people::{Directory, PersonId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -88,6 +88,16 @@ pub struct NewMatter {
     pub doer: Option<Party>,
     pub needed_by: Option<Party>,
     pub source: Option<String>,
+    pub waits_for: Vec<Wait>,
+}
+
+fn validate_waits(book: &Book, caller: &PersonId, waits: &[Wait]) -> Result<(), Refusal> {
+    for wait in waits {
+        if let Wait::Matter(id) = wait {
+            find_visible(book, caller, &id.0)?;
+        }
+    }
+    Ok(())
 }
 
 fn non_empty(title: &str) -> Result<String, Refusal> {
@@ -123,6 +133,8 @@ pub fn add(book: &Book, caller: &PersonId, id: String, new: NewMatter) -> Result
     let mut matter = fresh(caller, id, non_empty(&new.title)?, within);
     matter.due = new.due;
     matter.source = new.source;
+    validate_waits(book, caller, &new.waits_for)?;
+    matter.waits_for = new.waits_for;
     if let Some(doer) = new.doer {
         matter.doer = doer;
     }
@@ -145,6 +157,7 @@ pub struct Change {
     pub within: Option<Option<String>>,
     pub share_with: Vec<PersonId>,
     pub unshare: Vec<PersonId>,
+    pub waits_for: Option<Vec<Wait>>,
 }
 
 fn open_children<'a>(book: &'a Book, caller: &PersonId, id: &MatterId) -> Vec<&'a Matter> {
@@ -206,6 +219,10 @@ pub fn change(book: &Book, caller: &PersonId, id: &str, change: Change) -> Resul
             after.viewers.remove(person);
         }
         after.viewers.remove(caller);
+    }
+    if let Some(waits_for) = change.waits_for {
+        validate_waits(book, caller, &waits_for)?;
+        after.waits_for = waits_for;
     }
     if let Some(state) = change.state {
         let open = open_children(book, caller, &before.id);
