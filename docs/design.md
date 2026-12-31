@@ -28,7 +28,7 @@ Two links between matters: *within* (one matter above, any depth) and *waits for
 
 Over MCP, `add_matter` and `change_matter` accept `waits_for`, an array such as `[{"kind":"matter","value":"matter-id"},{"kind":"until","value":1798632000000},{"kind":"answer_from","value":"person-id"}]`. The date is in UTC milliseconds. Changing the array replaces it; omit it to keep the waits, or pass `[]` to remove them. Use `undo_last` to take back the change. Remove an answer wait when the answer comes.
 
-Matter results show `startable`: an open matter can start if it has no visible open prerequisite, future date or pending answer. Missing and hidden matter links do not block from the caller's point of view. A visible wait cycle stays in the record and is shown as a chain with a question about which link to remove.
+`list_matters` shows `startable` for each returned matter: an open matter can start if it has no visible open prerequisite, future date or pending answer. Missing and hidden matter links do not block from the caller's point of view. A visible cycle stays in the record and is shown as a chain with a question about which link to remove. A wait cycle made entirely of open matters still blocks its members; it does not stop unrelated work.
 
 - Any matter can be split at any time, a subtree can move or become a project; sources and history stay.
 - Today shows only steps that can be done now, each with its path.
@@ -57,9 +57,9 @@ Limit: in its own chat an outer agent can write past these rules. Only the share
 
 Tools, resources and events are the whole surface; the inner loop has no other door.
 
-- *Built* (`crates/mcp`): an HTTP server on rmcp, localhost only, at `/mcp`, for 2026-07-28 and the older protocol with `initialize`. Nine tools: list and read matters, add, change (also close, move, share), split, undo the last change, people, search, finds that wait for the person's yes. Every answer passes `may_see`: a hidden matter looks like a missing one in lists, counts, search, errors, paths and waits. An answer carries a hint like "2 finds wait for the person's yes" for agents that can't subscribe. A person signs in through [MCP OAuth](sign-in.md) with an administrator-issued one-time invitation tied to their person ID. `Callers` checks each bearer token; an invalid token gets a 401 discovery challenge and no private data. The book is kept in memory until the storage of files is joined.
+- *Built* (`crates/mcp`): an HTTP server on rmcp, localhost only, at `/mcp`, for 2026-07-28 and the older protocol with `initialize`. Nine tools: list (also by `held`: mine, or what nobody else holds), read matters, add, change (also close, move, share), take or release the work and, as the watcher, hand it to a viewer, split, undo the last change, people, search, finds that wait for the person's yes. Every answer passes `may_see`: a hidden matter looks like a missing one in lists, counts, search, errors, paths and waits. An answer carries a hint like "2 finds wait for the person's yes" for agents that can't subscribe. A person signs in through [MCP OAuth](sign-in.md) with an administrator-issued one-time invitation tied to their person ID. `Callers` checks each bearer token; an invalid token gets a 401 discovery challenge and no private data. The book is kept in memory until the storage of files is joined.
 - One public HTTPS address, own sign-in for everyone (OAuth). It speaks 2026-07-28 and the older protocol: old clients get all tools, new ones events as well.
-- Events use the extension `io.modelcontextprotocol/events`: new matter, due today, somebody answered, call transcribed. An event carries an id and a reason, no text. ChatGPT accepts webhook delivery only; FastAgent polls or streams.
+- *Built*: [MCP events, tasks, and form callbacks](mcp-events.md). The `io.modelcontextprotocol/events` feed reports a newly visible matter, a matter due today, or a recorded answer. The payload is just the matter ID and reason, after checking visibility. Poll and push use the existing `/mcp`; verified webhooks require an operator-approved destination. Call-transcribed events are still planned.
 - Works alone. UserIO adds messengers, mail and calls; BezHands adds the person's own machine; agent-herder takes work for agents, and the matter keeps a link to it.
 - Outward it goes only through the connections of the person it works for.
 - Telegram voice goes unchanged (OGG/Opus) only to the privately configured OpenAI-compatible transcription server; on failure, tell the sender and keep the recording for another try instead of creating an empty matter.
@@ -81,10 +81,41 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 
 ## Order of work
 
-1. The shared library of links, then "what can start" here.
+1. *Built*: `list_matters` uses [the shared work graph](https://github.com/megamen32/agent-herder/tree/29d4ceb235020e1d21c8979a81ad33c8627247d5/crates/work-graph) at a pinned commit for parent links and matter waits.
 2. Storage: matters as files, both ways, with undo.
 3. The encrypted folder with search inside, tried with two invented people.
 4. The MCP server with sign-in: two people, nobody sees the other's private matters.
 5. Chats from UserIO and the finding of promises. Consent of the people in a chat comes first.
 6. Reminders and the morning message, the Telegram account with buttons (tested in a test chat).
 7. *Built*: one [page for the signed-in person](sign-in.md#страница-дел), with ready work, the visible project tree, waiting, and private reminder settings. Closing and undo use the same commands and vault as MCP.
+
+## Передача дела агентам
+
+Наблюдатель может передать приватное дело в свою тему agent-herder через
+MCP-инструмент \`agent_work\`. Сначала он подтверждает, какие слова можно передать
+в эту тему. Затем вызов с \`id\`, \`action: "hand"\`, \`text\` и \`check\` создаёт пункт
+в списке темы. ExManager отправляет только согласованный текст и способ
+проверки. Название дела, его источник и заметки не отправляются автоматически.
+Herder и BezHands по-прежнему решают, кто может взять и выполнить пункт.
+
+В ответе и при чтении дела поле \`herder\` показывает ссылку на тему, номер
+пункта и его последнее известное состояние. Для обновления вызовите
+\`agent_work\` с тем же \`id\` и \`action: "sync"\`. Если Herder вернул
+\`done\` с подтверждением результата в \`note\`, ExManager сохраняет подтверждение
+в \`herder.proof\` и закрывает дело, если у него нет открытых поддел.
+Если они есть, закройте их и повторите обновление. Фонового опроса нет.
+
+Для настройки положите \`herder.json\` с правами \`0600\` в открытое личное
+хранилище наблюдателя (\`private/<id человека>/herder.json\`). Укажите \`url\`
+(HTTPS-адрес персонального Herder с путём \`/mcp\`, HTTP допустим только для
+тестового локального адреса), \`token\` (личный токен Herder), \`topic\` (тему,
+которой разрешено видеть передаваемый текст) и \`member\` (имя наблюдателя
+в теме). Не передавайте токен через MCP ExManager и не записывайте его в дело.
+У каждого человека своё подключение; без него передача недоступна.
+
+При сбое повторите вызов с тем же делом и подключением: ExManager сначала
+ищет прежний пункт, а не создаёт дубликат. Чтобы отозвать незавершённое
+поручение, вызовите \`action: "cancel"\`. Отмену должен подтвердить Herder;
+затем \`undo_last\` может откатывать локальные записи, не меняя историю Herder.
+Дело с такой связью нельзя расшарить: в подтверждении могут быть приватные
+сведения из темы.

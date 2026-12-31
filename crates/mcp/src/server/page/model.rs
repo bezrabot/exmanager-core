@@ -55,6 +55,7 @@ impl Page {
             &Filter {
                 all_states: true,
                 within: None,
+                held: None,
             },
             now,
         )?;
