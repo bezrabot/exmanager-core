@@ -3,15 +3,15 @@
 use exmanager_core::people::PersonId;
 use exmanager_mcp::{
     files::Files,
-    voice::{self, Intake, Upload},
+    voice::{self, Destination, Intake, Upload},
 };
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 use voice_messages::Settings;
 
-const USAGE: &str = "usage: exmanager-mcp voice-intake PERSON-ID --data FOLDER --source LINK [--chat ID] \
+const USAGE: &str = "usage: exmanager-mcp voice-intake PERSON-ID --data FOLDER --source LINK [--chat ID | --transcript-only] \
                      [--recording OGG-FILE|-] --transcription-base URL --model MODEL \
                      --key-file FILE --timeout-seconds N --max-bytes N";
 
@@ -20,6 +20,7 @@ struct Args {
     data: PathBuf,
     source: String,
     chat: Option<String>,
+    transcript_only: bool,
     recording: Option<PathBuf>,
     settings: Settings,
 }
@@ -27,7 +28,15 @@ struct Args {
 fn parse(mut args: impl Iterator<Item = String>) -> Option<Args> {
     let person = PersonId(args.next()?);
     let mut flags = BTreeMap::new();
+    let mut transcript_only = false;
     while let Some(flag) = args.next() {
+        if flag == "--transcript-only" {
+            if transcript_only {
+                return None;
+            }
+            transcript_only = true;
+            continue;
+        }
         let value = args.next()?;
         if !matches!(
             flag.as_str(),
@@ -48,14 +57,16 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Args> {
     }
     let seconds = flags.remove("--timeout-seconds")?.parse().ok()?;
     let largest_file = flags.remove("--max-bytes")?.parse().ok()?;
-    if seconds == 0 || largest_file == 0 {
+    let chat = flags.remove("--chat");
+    if seconds == 0 || largest_file == 0 || (transcript_only && chat.is_some()) {
         return None;
     }
     Some(Args {
         person,
         data: flags.remove("--data")?.into(),
         source: flags.remove("--source")?,
-        chat: flags.remove("--chat"),
+        chat,
+        transcript_only,
         recording: flags.remove("--recording").map(PathBuf::from),
         settings: Settings {
             base_address: flags.remove("--transcription-base")?,
@@ -82,11 +93,26 @@ pub async fn run(args: impl Iterator<Item = String>) -> io::Result<()> {
         Some(path) => Some(Upload::File(path)),
         None => None,
     };
-    match voice::intake(&files, &args.person, &args.source, args.chat.as_deref(), upload, &args.settings)
-        .await
-        .map_err(|error| io::Error::other(error.to_string()))?
+    let destination = if args.transcript_only {
+        Destination::Transcript
+    } else {
+        Destination::Find {
+            chat: args.chat.as_deref(),
+        }
+    };
+    match voice::intake(
+        &files,
+        &args.person,
+        &args.source,
+        destination,
+        upload,
+        &args.settings,
+    )
+    .await
+    .map_err(|error| io::Error::other(error.to_string()))?
     {
         Intake::Done => Ok(()),
+        Intake::Transcript(text) => io::stdout().lock().write_all(text.as_bytes()),
         Intake::OriginalKept(error) => {
             eprintln!("Original kept for retry. {error}");
             std::process::exit(2);
@@ -122,6 +148,15 @@ mod tests {
         assert_eq!(args.settings.longest_wait, Duration::from_secs(5));
         assert_eq!(args.settings.largest_file, 42);
         assert!(args.recording.is_none());
+        assert!(!args.transcript_only);
+        assert!(parse(&format!("{both} --chat invented-chat")).is_some());
+        assert!(
+            parse(&format!("{both} --transcript-only"))
+                .unwrap()
+                .transcript_only
+        );
+        assert!(parse(&format!("{both} --chat invented-chat --transcript-only")).is_none());
+        assert!(parse(&format!("{both} --transcript-only --transcript-only")).is_none());
         assert!(parse(&format!("{both} {key}")).is_none());
         assert!(parse(&format!("{both} --key invented-value")).is_none());
     }

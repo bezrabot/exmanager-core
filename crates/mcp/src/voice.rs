@@ -8,8 +8,14 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use voice_messages::{Settings, TranscriptionError, transcribe};
 
+pub enum Destination<'a> {
+    Find { chat: Option<&'a str> },
+    Transcript,
+}
+
 pub enum Intake {
     Done,
+    Transcript(String),
     OriginalKept(TranscriptionError),
 }
 
@@ -67,11 +73,15 @@ pub async fn intake(
     files: &Files,
     person: &PersonId,
     source: &str,
-    chat: Option<&str>,
+    destination: Destination<'_>,
     upload: Option<Upload<'_>>,
     settings: &Settings,
 ) -> Result<Intake, Refusal> {
     let id = source_id(source)?;
+    let chat = match destination {
+        Destination::Find { chat } => chat,
+        Destination::Transcript => None,
+    };
     let audio = {
         let opened = files.load(person)?;
         if let Some(chat) = chat {
@@ -80,7 +90,9 @@ pub async fn intake(
                 return Ok(Intake::Done);
             }
         }
-        if has_source(&opened.book, person, source) {
+        if matches!(destination, Destination::Find { .. })
+            && has_source(&opened.book, person, source)
+        {
             return Ok(Intake::Done);
         }
         let path = opened.keep_recording(&id, source, upload, settings.largest_file)?;
@@ -92,6 +104,9 @@ pub async fn intake(
         Ok(text) => text,
         Err(error) => return Ok(Intake::OriginalKept(error)),
     };
+    if matches!(destination, Destination::Transcript) {
+        return Ok(Intake::Transcript(text));
+    }
     let mut opened = files.load(person)?;
     let chats = if let Some(chat) = chat {
         let chats = opened.chats()?;

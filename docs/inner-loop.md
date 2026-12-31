@@ -246,11 +246,14 @@ again. Without a working text model the sender still gets an acknowledgment.
 For a Telegram voice message the secretary downloads the original from that
 account and hands it to [\`voice-intake\`](mcp-data.md#voice-intake) through a
 private pipe. The command keeps it in the signed-in person's open vault and
-transcribes only on the configured transcription server. Success adds one
-private find, not a matter; the sender is asked to review the find. If the
-server is unavailable, the sender is told that the recording was kept for
-another try. To retry from the vault, run \`voice-intake\` using the saved
-\`source\` and omit \`--recording\`. The journal and stdout carry counts only;
+transcribes only on the configured transcription server. The secretary
+uses the transcript as the message text: the same model can add or close
+matters and reply in the same chat. A new matter uses the Telegram message
+ID as its source; the secretary does not create a separate find.
+If transcription fails, the sender is told that the recording was kept
+for another try. To recover the transcript locally, run \`voice-intake
+--transcript-only\` with the saved \`source\` and omit \`--recording\`. This
+does not replay the secretary's reply. Journal output carries counts only;
 message text never reaches logs or the repository.
 
 The private \`secretary.json\` in the home turns the secretary on; moving it

@@ -199,7 +199,10 @@ class TestSecretaryPass(TestChat):
         self.assertEqual(self.state()["chats"][CHAT]["cursor"], OUTGOING["received_at"])
 
     @unittest.skipUnless(os.environ.get("EXMANAGER_TEST_BINARY"), "requires a built exmanager-mcp")
-    async def test_voice_pass_creates_one_private_find_and_keeps_original_when_offline(self):
+    async def test_voice_pass_handles_transcript_as_text_and_keeps_original_when_offline(self):
+        answer = json.loads(MODEL_OK)
+        answer["close"] = ["m1"]
+        self.model_answers = [json.dumps(answer)]
         requests = []
 
         class Speech(BaseHTTPRequestHandler):
@@ -243,22 +246,27 @@ class TestSecretaryPass(TestChat):
         self.assertIn("answered 1", first)
         self.assertIn("answered 0", duplicate)
         self.assertIn("kept without a matter 1", offline)
-        self.assertEqual(self.model_calls, [])
-        self.assertTrue(all(name == "list_matters" for name, _ in self.mcp_calls))
-        finds = list((vault / "finds").glob("*.md"))
-        self.assertEqual(len(finds), 1)
-        saved_find = finds[0].read_text()
-        self.assertIn(TRANSCRIPT, saved_find)
-        self.assertIn(f"/v1/conversations/{CHAT}/media/telegram%3A123%7C456%3A11/raw?attachment_index=1", saved_find)
+        self.assertEqual(len(self.model_calls), 1)
+        self.assertIn(f"Сообщение: {TRANSCRIPT}", self.model_calls[0])
+        self.assertEqual([(name, args) for name, args in self.mcp_calls if name != "list_matters"], [
+            ("add_matter", {"title": answer["matter"]["title"],
+                            "due": secretary.parse_due("2027-01-01"),
+                            "source": VOICE_MESSAGE["message_id"]}),
+            ("change_matter", {"id": "m1", "state": "done"}),
+        ])
+        self.assertEqual(list((vault / "finds").glob("*.md")), [])
         self.assertEqual(list((vault / "matters").glob("*.md")), [])
         recordings = list((vault / "recordings").glob("*/recording.ogg"))
         self.assertEqual([entry.read_bytes() for entry in recordings], [AUDIO, AUDIO])
+        self.assertIn(CONFIG["endpoint"] +
+                      f"/v1/conversations/{CHAT}/media/telegram%3A123%7C456%3A11/raw?attachment_index=1",
+                      [(entry.parent / "source").read_text() for entry in recordings])
         self.assertEqual(len(requests), 1)
         self.assertEqual(requests[0][:2], ("/v1/audio/transcriptions", "Bearer invented-key"))
         self.assertIn(AUDIO, requests[0][2])
         self.assertEqual(len(self.drafts), 2)
         success, failure = list(self.drafts.values())
-        self.assertIn("Расшифровку", success["body"])
+        self.assertEqual(success["body"], answer["reply"])
         self.assertIn("Расшифровать", failure["body"])
         self.assertIn("сохранил", failure["body"])
         self.assertEqual(failure["conversation_id"], CHAT)

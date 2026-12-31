@@ -192,12 +192,12 @@ def voice_intake(binary, data, config, chat, message_id, index, audio):
     speech = config["transcription"]
     return subprocess.run([
         binary, "voice-intake", config["person"], "--data", data,
-        "--source", source, "--recording", "-",
+        "--source", source, "--recording", "-", "--transcript-only",
         "--transcription-base", speech["base"], "--model", speech["model"],
         "--key-file", speech["key_file"], "--timeout-seconds", str(TRANSCRIBE_TIMEOUT),
         "--max-bytes", str(VOICE_MAX_BYTES),
-    ], input=audio, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        timeout=TRANSCRIBE_TIMEOUT + 15).returncode
+    ], input=audio, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=TRANSCRIBE_TIMEOUT + 15)
 
 
 def ask_model(config, system, user):
@@ -362,14 +362,20 @@ async def _answer_one(message, config, home, mcp, userio, model, matters, binary
             if content.get("partial"):
                 raise ValueError("voice download is incomplete")
             audio = base64.b64decode(content["dataBase64"], validate=True)
-            status = await asyncio.to_thread(voice_intake, binary, data, config, chat, message_id, index, audio)
-            if status != 0:
-                fail_kind = "voice" if status == VOICE_ORIGINAL_KEPT else "voice_unavailable"
+            intake = await asyncio.to_thread(voice_intake, binary, data, config, chat, message_id, index, audio)
+            if intake.returncode == VOICE_ORIGINAL_KEPT:
+                fail_kind = "voice"
+            elif intake.returncode != 0:
+                fail_kind = "voice_unavailable"
+            else:
+                text = intake.stdout.decode("utf-8").strip()
+                if not text:
+                    fail_kind = "voice_unavailable"
         except Exception:
             fail_kind = "voice_unavailable"
-        reply_text = (kept_reply(fail_kind) if fail_kind else
-                      "Расшифровку сохранил в ExManager. Проверьте её в списке находок.")
-    elif kind == "text":
+    if fail_kind:
+        reply_text = kept_reply(fail_kind)
+    elif text:
         try:
             reply = model(config, INSTRUCTION, _model_user(matters, text))
             plan = parse_model_reply(reply, {m.get("id") for m in matters})
