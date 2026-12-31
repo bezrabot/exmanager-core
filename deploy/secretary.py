@@ -75,9 +75,12 @@ def load_config(home):
         raise ValueError("secretary.json needs at least one chat")
     for chat in config["chats"]:
         if (not isinstance(chat, dict) or not isinstance(chat.get("conversation_id"), str)
-                or not chat["conversation_id"].startswith("conv_")
-                or not re.fullmatch(r"telegram:[1-9][0-9]*", str(chat.get("account_ref")))):
-            raise ValueError("each chat needs a stored conversation and a Telegram account")
+                or not chat["conversation_id"].startswith("conv_")):
+            raise ValueError("each chat needs a stored conversation")
+        if chat.get("diagnostic"):
+            continue  # a virtual test chat: no Telegram account, no provider
+        if not re.fullmatch(r"telegram:[1-9][0-9]*", str(chat.get("account_ref"))):
+            raise ValueError("each Telegram chat needs its Telegram account")
         if "start_at" in chat and not isinstance(chat["start_at"], int):
             raise ValueError("start_at must be unix seconds")
     return config
@@ -368,6 +371,49 @@ def _model_user(matters, text):
     return "Открытые дела: " + json.dumps(listed, ensure_ascii=False) + "\nСообщение: " + text
 
 
+def _read_chat(userio, chat_config):
+    """One chat read; the shape of a diagnostic test chat differs from Telegram."""
+    chat = chat_config["conversation_id"]
+    if chat_config.get("diagnostic"):
+        return userio("userio.diagnostic.get", {"conversation_id": chat})
+    return userio("userio.channels.read", {
+        "chat_id": chat, "history_limit": HISTORY_LIMIT, "include_images": False,
+    })
+
+
+def _chat_identity(batch, chat, chat_config):
+    """True when the read really is the configured chat of the configured account."""
+    peer = batch.get("chat") or batch.get("conversation") or {}
+    if not batch.get("ok") or peer.get("id") != chat:
+        return False
+    if chat_config.get("diagnostic"):
+        return peer.get("source") == "diagnostic" and peer.get("account_ref") == "diagnostic"
+    return (peer.get("source") == "telegram"
+            and peer.get("account_ref") == chat_config["account_ref"]
+            and peer.get("conversation_kind") == "direct")
+
+
+def _reply_allowed(userio, chat_config):
+    """Telegram only: the account must be able to reply at all."""
+    if chat_config.get("diagnostic"):
+        return True
+    try:
+        capabilities = userio("userio.messenger.capabilities", {"account_ref": chat_config["account_ref"]})
+        reply = capabilities.get("operations", {}).get("reply", {})
+        return bool(reply.get("supported") and reply.get("allowed"))
+    except Exception:
+        return False
+
+
+def _send_reply(userio, chat, message_id, reply_text):
+    """One answer through the claim's stable request id, so it never goes out twice."""
+    request_id = "exmanager-secretary-" + hashlib.sha256(message_id.encode()).hexdigest()[:24]
+    return userio("userio.diagnostic.message", {
+        "conversation_id": chat, "request_id": request_id,
+        "body": reply_text, "direction": "outgoing",
+    })
+
+
 async def _answer_one(message, config, home, mcp, userio, model, asr, matters):
     """Claim, record and answer one message; returns a fail-open kind or None.
 
@@ -416,19 +462,25 @@ async def _answer_one(message, config, home, mcp, userio, model, asr, matters):
         for matter_id in plan["close"]:
             await mcp("change_matter", {"id": matter_id, "state": "done"})
     entry = claim_path(home, message_id)
-    request_id = "exmanager-secretary-" + hashlib.sha256(message_id.encode()).hexdigest()[:24]
-    draft = _matching_draft(await asyncio.to_thread(userio, "userio.messages.prepare", {
-        "conversation_id": chat, "text": reply_text, "request_id": request_id,
-    }), chat, reply_text)
+    if message["_diagnostic"]:
+        result = await asyncio.to_thread(_send_reply, userio, chat, message_id, reply_text)
+        if not result.get("ok"):
+            raise RuntimeError("UserIO did not accept the diagnostic answer")
+    else:
+        request_id = "exmanager-secretary-" + hashlib.sha256(message_id.encode()).hexdigest()[:24]
+        draft = _matching_draft(await asyncio.to_thread(userio, "userio.messages.prepare", {
+            "conversation_id": chat, "text": reply_text, "request_id": request_id,
+        }), chat, reply_text)
+        note = json.loads(entry.read_text())
+        note["draft_id"] = draft["id"]
+        _write_entry(entry, note)
+        receipt = _matching_draft(await asyncio.to_thread(userio, "userio.messages.send", {
+            "draft_id": draft["id"], "confirm": True, "expected_text": reply_text,
+            "expected_chat_id": chat, "expected_attachments": [],
+        }), chat, reply_text)
+        if receipt["id"] != draft["id"] or not receipt.get("sent") or not receipt.get("receipt"):
+            raise RuntimeError("UserIO has not confirmed the secretary reply")
     note = json.loads(entry.read_text())
-    note["draft_id"] = draft["id"]
-    _write_entry(entry, note)
-    receipt = _matching_draft(await asyncio.to_thread(userio, "userio.messages.send", {
-        "draft_id": draft["id"], "confirm": True, "expected_text": reply_text,
-        "expected_chat_id": chat, "expected_attachments": [],
-    }), chat, reply_text)
-    if receipt["id"] != draft["id"] or not receipt.get("sent") or not receipt.get("receipt"):
-        raise RuntimeError("UserIO has not confirmed the secretary reply")
     note["state"] = "sent"
     _write_entry(entry, note)
     return fail_kind
@@ -450,16 +502,11 @@ async def run_pass(home, mcp_factory, userio, model, asr):
         for chat_config in config["chats"]:
             chat = chat_config["conversation_id"]
             try:
-                batch = await asyncio.to_thread(userio, "userio.channels.read", {
-                    "chat_id": chat, "history_limit": HISTORY_LIMIT, "include_images": False,
-                })
+                batch = await asyncio.to_thread(_read_chat, userio, chat_config)
             except Exception:
                 failed += 1
                 continue
-            peer = batch.get("chat") or {}
-            if (not batch.get("ok") or peer.get("id") != chat or peer.get("source") != "telegram"
-                    or peer.get("account_ref") != chat_config["account_ref"]
-                    or peer.get("conversation_kind") != "direct"):
+            if not _chat_identity(batch, chat, chat_config) or not _reply_allowed(userio, chat_config):
                 continue
             chat_state = state["chats"].setdefault(chat, {})
             if chat_state.get("cursor") is None:
@@ -480,7 +527,8 @@ async def run_pass(home, mcp_factory, userio, model, asr):
             fresh.sort(key=lambda m: (m.get("received_at"), str(m.get("message_id"))))
             for message in fresh:
                 message["_chat"] = chat
-                message["_account_ref"] = chat_config["account_ref"]
+                message["_account_ref"] = chat_config.get("account_ref")
+                message["_diagnostic"] = bool(chat_config.get("diagnostic"))
                 if claim_path(home, str(message.get("message_id"))).exists():
                     continue
                 try:

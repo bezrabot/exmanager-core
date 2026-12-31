@@ -52,6 +52,7 @@ class TestChat(unittest.IsolatedAsyncioTestCase):
         self.media = {"content": {"dataBase64": base64.b64encode(AUDIO).decode()}}
         self.drafts = {}
         self.by_request = {}
+        self.diag_seen = set()
         self.failed_reads = False
         self.closed = False
         self._chat_of_read = CHAT
@@ -65,6 +66,20 @@ class TestChat(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(args["chat_id"], self._chat_of_read)
             return {"ok": True, "chat": dict(self.chat, id=args["chat_id"]),
                     "messages": list(self.messages)}
+        if name == "userio.diagnostic.get":
+            self.assertEqual(args["conversation_id"], self._chat_of_read)
+            return {"ok": True, "conversation": {"id": args["conversation_id"], "source": "diagnostic",
+                                                 "account_ref": "diagnostic"},
+                    "messages": list(self.messages)}
+        if name == "userio.diagnostic.message":
+            self.assertEqual(args["direction"], "outgoing")
+            self.assertTrue(args["request_id"].startswith("exmanager-secretary-"))
+            self.diag_replies = getattr(self, "diag_replies", 0) + 1
+            self.diag_seen.add(args["request_id"])
+            return {"ok": True, "duplicate": self.diag_replies > 1,
+                    "request_id": args["request_id"]}
+        if name == "userio.messenger.capabilities":
+            return {"operations": {"reply": {"supported": True, "allowed": True}}}
         if name == "userio.messenger.media":
             self.assertEqual(args["message_id"], VOICE_MESSAGE["message_id"])
             return dict(self.media)
@@ -237,6 +252,33 @@ class TestSecretaryPass(TestChat):
         sent = list(self.drafts.values())[0]
         self.assertEqual(sent["conversation_id"], OTHER_CHAT)
 
+    async def test_diagnostic_chat_gets_one_deduplicated_answer(self):
+        self.messages = [TEXT_MESSAGE]
+        config = dict(CONFIG, chats=[{"conversation_id": CHAT, "diagnostic": True}])
+        (self.home / "secretary.json").write_text(json.dumps(config))
+        outcome = await self.one_pass()
+        self.assertIn("answered 1", outcome)
+        self.assertEqual(self.diag_replies, 1)
+        self.assertEqual(self.mcp_calls[1], ("add_matter", {
+            "title": "Позвонить маме", "due": secretary.parse_due("2027-01-01"),
+            "source": TEXT_MESSAGE["message_id"]}))
+        # the same message again: the claim holds, nothing is sent twice
+        outcome = await self.one_pass()
+        self.assertIn("answered 0", outcome)
+        self.assertEqual(self.diag_replies, 1)
+
+    async def test_telegram_reply_capability_is_checked(self):
+        self.messages = [TEXT_MESSAGE]
+        original = self.userio
+
+        def denied(name, args):
+            if name == "userio.messenger.capabilities":
+                return {"operations": {"reply": {"supported": True, "allowed": False}}}
+            return original(name, args)
+        self.userio = denied
+        outcome = await self.one_pass()
+        self.assertIn("answered 0", outcome)
+        self.assertEqual(self.drafts, {})
     async def test_a_group_or_foreign_chat_is_never_answered(self):
         self.messages = [TEXT_MESSAGE]
         self.chat = {"id": CHAT, "source": "telegram", "account_ref": "telegram:999",
