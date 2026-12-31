@@ -208,6 +208,7 @@ fn fresh(caller: &PersonId, id: String, title: String, within: Option<MatterId>)
         due: None,
         source: None,
         state: State::Open,
+        herder: None,
     }
 }
 
@@ -247,7 +248,11 @@ pub struct Change {
     pub waits_for: Option<Vec<Wait>>,
 }
 
-fn open_children<'a>(book: &'a Book, caller: &PersonId, id: &MatterId) -> Vec<&'a Matter> {
+pub(crate) fn open_children<'a>(
+    book: &'a Book,
+    caller: &PersonId,
+    id: &MatterId,
+) -> Vec<&'a Matter> {
     book.matters
         .iter()
         .filter(|m| m.within.as_ref() == Some(id) && m.state == State::Open && may_see(m, caller))
@@ -299,6 +304,11 @@ pub fn change(book: &Book, caller: &PersonId, id: &str, change: Change) -> Resul
         if before.watcher != *caller {
             return Err(Refusal::NotAllowed(
                 "only the watcher of a matter shares it".into(),
+            ));
+        }
+        if before.herder.is_some() && !change.share_with.is_empty() {
+            return Err(Refusal::NotAllowed(
+                "a matter with private Herder work cannot be shared".into(),
             ));
         }
         after.viewers.extend(change.share_with.iter().cloned());

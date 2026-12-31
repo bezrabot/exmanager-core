@@ -5,6 +5,7 @@
 use crate::book::{self, Book, Change, Edit, NewMatter, Refusal};
 use crate::callers::Callers;
 use crate::files::{Files, Opened};
+use crate::herder::WorkArgs;
 use crate::oauth::SCOPE;
 use crate::views::{self, Filter};
 use exmanager_core::Millis;
@@ -191,6 +192,19 @@ impl ExManager {
             Ok(value)
         })
         .await
+    }
+
+    #[tool(
+        description = "As the watcher of a private matter, hand approved text and a check to your configured Herder topic (action hand), read back its state and completion proof (sync), or ask Herder to cancel it (cancel). Only hand off after the watcher approves sharing the exact text and check with that topic."
+    )]
+    async fn agent_work(
+        &self,
+        Parameters(args): Parameters<WorkArgs>,
+        Extension(parts): Extension<http::request::Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let who = caller(&parts)?;
+        let result = crate::herder::run(self.files.clone(), who, args, (self.now)()).await;
+        Ok(answer(result, None, vec![]))
     }
 
     #[tool(
