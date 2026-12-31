@@ -1,10 +1,10 @@
 //! Both engines take only the signed-in person's socket. The book, not either
 //! engine, supplies the views that leave MCP.
-use super::{answer, caller};
+use super::answer;
 use crate::book::Refusal;
 use crate::files::Files;
 use crate::views::{self, MatterView};
-use exmanager_core::Millis;
+use exmanager_core::{Millis, matters::may_see, people::PersonId};
 use rmcp::{ErrorData, model::CallToolResult};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -28,11 +28,10 @@ pub(crate) struct Candidate {
 
 pub(super) async fn search(
     files: Files,
-    parts: &http::request::Parts,
+    who: PersonId,
     text: String,
     now: Millis,
-) -> Result<CallToolResult, ErrorData> {
-    let who = caller(parts)?;
+) -> Result<(CallToolResult, BTreeSet<String>), ErrorData> {
     let query = text.trim().to_owned();
     let run_workers = !query.is_empty();
     let snapshot = tokio::task::spawn_blocking(move || -> Result<_, Refusal> {
@@ -51,8 +50,16 @@ pub(super) async fn search(
         } else {
             BTreeMap::new()
         };
+        let visible = opened
+            .book
+            .matters
+            .iter()
+            .filter(|m| may_see(m, &who))
+            .map(|m| m.id.0.clone())
+            .collect();
         opened.report_set_aside();
         Ok((
+            visible,
             vault,
             current,
             exact,
@@ -62,9 +69,9 @@ pub(super) async fn search(
     })
     .await
     .map_err(|_| ErrorData::internal_error("file operation interrupted; reload", None))?;
-    let (vault, current, exact, hint, warnings) = match snapshot {
+    let (visible, vault, current, exact, hint, warnings) = match snapshot {
         Ok(snapshot) => snapshot,
-        Err(error) => return Ok(answer(Err(error), None, vec![])),
+        Err(error) => return Ok((answer(Err(error), None, vec![]), BTreeSet::new())),
     };
     let enabled = vault.is_some();
     let (paths, proposed) = match vault {
@@ -77,10 +84,13 @@ pub(super) async fn search(
         }
         _ => (None, None),
     };
-    Ok(answer(
-        Ok(reply(exact, &current, &query, enabled, paths, proposed)),
-        hint,
-        warnings,
+    Ok((
+        answer(
+            Ok(reply(exact, &current, &query, enabled, paths, proposed)),
+            hint,
+            warnings,
+        ),
+        visible,
     ))
 }
 

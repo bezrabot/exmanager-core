@@ -10,7 +10,7 @@ async fn waits_block_start_and_show_a_circle_over_mcp() {
     let (after, error, _) = c
         .tool(
             "add_matter",
-            json!({"title": "Fold the card",
+            json!({"title": "Fold the card", "within": before,
         "waits_for": [{"kind":"matter","value":before}]}),
         )
         .await;
@@ -19,6 +19,10 @@ async fn waits_block_start_and_show_a_circle_over_mcp() {
     let (blocked, error, _) = c.tool("read_matter", json!({"id":after})).await;
     assert!(!error, "{blocked}");
     assert_eq!(blocked["startable"], false);
+    assert_eq!(
+        blocked["path"],
+        json!([{"id": before, "title": "Cut the card"}])
+    );
     assert_eq!(
         blocked["waits_for"],
         json!([format!("matter:{before}:Cut the card")])
@@ -30,6 +34,11 @@ async fn waits_block_start_and_show_a_circle_over_mcp() {
     let startable = |id: &str| matters.iter().find(|m| m["id"] == id).unwrap()["startable"].clone();
     assert_eq!(startable(before), true);
     assert_eq!(startable(after), false);
+    let (children, error, _) = c.tool("list_matters", json!({"within":before})).await;
+    assert!(!error, "{children}");
+    assert_eq!(children["count"], 1);
+    assert_eq!(children["matters"][0]["id"], after);
+    assert_eq!(children["matters"][0]["startable"], false);
 
     let (cycle, error, _) = c
         .tool(
@@ -59,5 +68,18 @@ async fn waits_block_start_and_show_a_circle_over_mcp() {
         undone["undone"][0]["waits_for"],
         json!([format!("matter:{after}:Fold the card")])
     );
+    let (closed, error, _) = c
+        .tool(
+            "change_matter",
+            json!({"id":before,"state":"done","waits_for":[]}),
+        )
+        .await;
+    assert!(!error, "{closed}");
+    let (list, error, _) = c.tool("list_matters", json!({"all_states":true})).await;
+    assert!(!error, "{list}");
+    let matters = list["matters"].as_array().unwrap();
+    let startable = |id: &str| matters.iter().find(|m| m["id"] == id).unwrap()["startable"].clone();
+    assert_eq!(startable(before), false);
+    assert_eq!(startable(after), true);
     stop.cancel();
 }

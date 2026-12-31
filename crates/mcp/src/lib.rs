@@ -5,6 +5,7 @@ pub mod book;
 pub mod callers;
 pub mod files;
 mod herder;
+mod matter_graph;
 pub mod meeting;
 pub mod messages;
 mod oauth;
