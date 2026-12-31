@@ -73,7 +73,7 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 
 ## Money
 
-FastAgent reports tokens per run, and a run knows its person and matter. Limits are set in the model gateway, one key per person. An administrator sees sums; private matters are one line without titles.
+*Built for the inner loop:* FastAgent reports tokens per model run. The local model gateway records the signed-in person and the matter, if known, and uses one key and one cumulative token limit per person. A person's own provider goes through the same gateway. The spending administrator sees totals per person and for matters shared with them; private matters are one line without titles or IDs. See [setting up spending and limits](inner-loop.md#token-usage-and-limits).
 
 ## Order of work
 

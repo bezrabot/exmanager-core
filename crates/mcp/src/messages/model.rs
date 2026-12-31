@@ -150,6 +150,7 @@ mod tests {
             author: "invented-author".into(),
             at: 1_767_072_000_000,
             text: "invented text".into(),
+            matter: None,
         }
     }
 

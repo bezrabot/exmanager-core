@@ -21,7 +21,10 @@ connection queues incoming messages with the existing `message-intake`
 command using `--defer` **instead of** the model options. No text from an
 undecided or refused chat is queued. A low-cost model reviews each pending
 message without tools or conversation history; only that message is
-given to the model. The same MCP tool submits the findings, rechecks chat
+given to the model. If the connection already knows which visible matter the message
+is about, it can supply \`--defer --matter MATTER-ID\` at intake. Otherwise
+the review is counted without a matter; promise finding does not guess a
+matter. The same MCP tool submits the findings, rechecks chat
 consent and marks the link taken. An outer agent may review it sooner
 through the same tool. Findings wait for the person, and nothing is sent
 to the chat. A failed review leaves the message available for a later pass.
@@ -65,7 +68,10 @@ their approved chat messages.
    the OAuth session is persisted by FastAgent's keyring and available to
    the systemd user service. The loop needs no other person's access.
 
-2. Link the templates once from the installed checkout, then enable only
+2. Set up [the model gateway](#token-usage-and-limits), including the loop’s
+   private \`gateway.key\`.
+
+3. Link the templates once from the installed checkout, then enable only
    the intended instance:
 
    ```sh
@@ -78,6 +84,69 @@ their approved chat messages.
    For an immediate pass use
    `systemctl --user start exmanager-core-inner-loop@INVENTED-ID.service`.
    The journal reports counts without message contents.
+
+## Token usage and limits
+
+The gateway is local to the installed worker, not a network proxy. Keep it
+and the worker homes under the trusted ExManager service account. Do not
+give ordinary users or spending administrators filesystem access to these
+directories. The administrator receives the report, not the gateway
+database, worker files, or model keys.
+
+1. Create \`~/.local/state/exmanager-core/model-gateway\` with mode 0700 and
+   a \`settings.json\` inside with mode 0600. For example:
+
+   \`\`\`json
+   {
+     "administrator": "invented-admin",
+     "people": {
+       "invented-person": {"key": "replace-with-a-private-key", "token_limit": 100000}
+     }
+   }
+   \`\`\`
+
+2. Give each person a different random gateway key. Put that person's key
+   in \`gateway.key\` in their FastAgent home, mode 0600. This is separate
+   from the model provider key. The gateway matches the key to the person
+   returned by the signed-in MCP session, not a name supplied by the
+   message or by the model.
+3. Set the model and provider in the person's FastAgent home as usual.
+   Their own models go through the same gateway and must return token usage
+   in a format FastAgent understands. Start a new pass after changing the
+   settings or rotating a key.
+
+The lifetime token limit counts input and output tokens across models and
+passes. Zero blocks all model runs. The exact count is known on completion:
+the final run can cross the limit, but the next run will not start, including
+in a concurrent pass. The loop prints the reason and leaves messages queued;
+model-free reminders still run. These limits apply to the installed inner
+loop, not to independent clients or direct provider calls.
+
+Run a report as the service operator, using the person's or the spending
+administrator's normal MCP sign-in in a **trusted** FastAgent home:
+
+\`\`\`sh
+WORKER="$PWD/bin/current/inner-loop.py"
+GATEWAY="$HOME/.local/state/exmanager-core/model-gateway"
+"$LOOP_VENV/bin/python" "$WORKER" "$LOOP_HOME" --gateway "$GATEWAY" --report person
+"$LOOP_VENV/bin/python" "$WORKER" "$ADMIN_HOME" --gateway "$GATEWAY" --report admin
+\`\`\`
+
+The spending administrator sees person totals and sums for currently shared
+matters they can see. All other attributed usage is one sum, with no private
+titles, IDs or run details. Reviews without a known matter are counted
+separately. The person's report only includes their own spending, uses
+their current matter access, and can be given to that person alone.
+
+Each run is first written to \`runs.sqlite3\` as unconfirmed. If the process
+dies or the model does not report usage, that person's next model call is
+blocked rather than treated as free. With that person's worker stopped,
+list run IDs with \`--gateway "$GATEWAY" --unconfirmed\`, then use
+\`--gateway "$GATEWAY" --resolve RUN_ID TOKENS\` with the verified usage
+(0 only for a known unbilled run). To undo that correction, use \`unknown\`
+instead of a token count, or restore the previous verified count. Back up
+the private settings and SQLite file with passes stopped; keep them on
+rollback so upgrading again does not reset spending.
 
 ## Disable or replace
 
@@ -99,5 +168,7 @@ scheduler. Use a distinct stable agent ID for a different agent and the
 same MCP tools; there is no internal loop API or privileged data path.
 Before rolling back, stop the loop and finish reviewing queued messages
 or take a private backup: an older build may drop unknown queue fields
-when rewriting a chat list. If the release has no worker script, the
-service's file condition skips it.
+when rewriting a chat list. When rolling back to a release before the gateway, restore the matching
+unit template before re-enabling a timer; otherwise the file condition
+skips it. An old worker has no spending limit, so leave it off if the
+limit must stay in force.

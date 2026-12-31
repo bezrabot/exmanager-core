@@ -2,7 +2,7 @@
 //! once. Nothing from a chat that is refused or not decided yet is stored or
 //! reaches the model.
 
-use crate::book::{Book, Edit, Find, FindChange, Refusal};
+use crate::book::{Book, Edit, Find, FindChange, Refusal, find_visible};
 use crate::files::{Files, Opened};
 use exmanager_core::{Millis, people::PersonId};
 use matters_in_files::batch::{read_json, write_json};
@@ -22,6 +22,9 @@ pub struct Message {
     pub author: String,
     pub at: Millis,
     pub text: String,
+    /// Optional attribution from a trusted connection, never from chat text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter: Option<String>,
 }
 
 /// One chat of a person's list. Only that person decides what is read.
@@ -237,7 +240,22 @@ impl Opened<'_> {
 
     pub(crate) fn pending_messages(&self) -> Result<Value, Refusal> {
         let chats = self.chats()?;
-        Ok(json!({ "messages": chats.pending().take(20).collect::<Vec<_>>() }))
+        let messages: Vec<_> = chats
+            .pending()
+            .take(20)
+            .map(|message| {
+                let matter = message
+                    .matter
+                    .as_deref()
+                    .and_then(|id| find_visible(&self.book, self.person, id).ok())
+                    .map(|matter| (&matter.watcher.0, &matter.id.0));
+                json!({
+                    "chat": message.chat, "link": message.link, "author": message.author,
+                    "at": message.at, "text": message.text, "matter": matter,
+                })
+            })
+            .collect();
+        Ok(json!({ "person": self.person.0, "messages": messages }))
     }
 
     pub(crate) fn review_message(
@@ -340,6 +358,9 @@ pub fn defer(files: &Files, person: &PersonId, message: &Message) -> Result<Outc
     if settled(&mut opened, &mut chats, person, message)? {
         return Ok(Outcome::Taken);
     }
+    if let Some(id) = &message.matter {
+        find_visible(&opened.book, person, id)?;
+    }
     if chats.enqueue(message) {
         opened.keep_chats(&chats)?;
     }
@@ -422,6 +443,7 @@ mod tests {
             author: "invented-author".into(),
             at: 42,
             text: "invented text".into(),
+            matter: None,
         }
     }
 
