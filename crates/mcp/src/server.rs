@@ -341,7 +341,7 @@ impl ExManager {
     }
 
     #[tool(
-        description = "Get and claim reminders for the signed-in person. Use a distinct stable agent id. Returns what to say and to whom; sends nothing. Confirm any outside letter with the watcher before sending. Use occasion with action=said to record what was actually said. With post_to_inbox=true, instead claim and post only the caller's own due reminders directly to their private inbox; nothing goes outside."
+        description = "Get and claim reminders for the signed-in person. Use a distinct stable agent id. Returns what to say and to whom; sends nothing. Confirm any outside letter with the watcher before sending. Use occasion with action=said to record what was actually said. With post_to_inbox=true, instead claim and post only the caller's own due reminders directly to their private inbox; nothing goes outside. With counterparty_drafts=true, preview the exact text of overdue outside letters for the signed-in watcher, without claiming or sending."
     )]
     async fn what_to_say_now(
         &self,
@@ -351,7 +351,15 @@ impl ExManager {
         let now = self.now;
         self.with_book(&parts, move |opened, _| {
             let post = args.post_to_inbox;
-            opened.reminders(&args.agent()?, now(), post)
+            let preview = args.counterparty_drafts;
+            let agent = args.agent()?;
+            match (post, preview) {
+                (true, true) => Err(Refusal::Invalid(
+                    "choose inbox posting or counterparty previews".into(),
+                )),
+                (false, true) => opened.counterparty_drafts(&agent, now()),
+                (_, false) => opened.reminders(&agent, now(), post),
+            }
         })
         .await
     }
