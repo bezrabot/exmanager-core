@@ -72,6 +72,13 @@ older records without a timestamp still prevent repeats. A single
 top-level directory group is treated as home; without one, another doer
 is treated as outside. The watcher must confirm outside letters.
 
+The [inner loop](inner-loop.md) calls the same tool with
+`post_to_inbox: true` to post its own due/overdue reminders, without
+claiming outside letters. `reminder_inbox` lists the signed-in person's
+unacknowledged, visible due reminders, using the same durable standing.
+Acknowledging via `occasion` with `action: answered` removes the reminder
+from the inbox without resetting its standing.
+
 ## Chat list and message intake
 
 Each person has their own chat list in their vault, in `chats.json`: for
@@ -117,7 +124,7 @@ The command prints one line and succeeds in every decided case:
 - `already taken` — the same message link was taken before; the model is
   not called again.
 
-Only the chat id is kept for a chat that is not allowed. The message text
+Only the chat id is kept for a chat that is not allowed. With immediate intake the message text
 itself is never stored: for an allowed chat the vault keeps the link in
 `chats.json` and, for each promise, the find. A failing or unreadable model
 answer exits with an error and stores nothing, so the same message can be
@@ -126,6 +133,13 @@ nothing is stored after a no. A find is written before its mark; if the
 process stops in between, the find itself counts as the mark. A find taken
 back with `undo_last` leaves the message taken; `--forget` the chat to read
 it again.
+
+For scheduled review, pass `--defer` in place of all model options.
+Only an explicitly approved chat queues message text in the same private
+vault. The next `review_chat_messages` MCP pass marks the link taken and
+removes the queued text after review. Refusing or forgetting the chat also
+clears its queue. Immediate intake and scheduled review share the same
+find and taken-link logic.
 
 ## Voice intake
 

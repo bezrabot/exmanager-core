@@ -283,7 +283,7 @@ async fn work(url: &str, who: &str, protocol: Protocol, first: bool) -> Vec<Stri
     let mut c = Client::connect(url, token, protocol).await;
     let (_, tools) = c.post("tools/list", None, json!({})).await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 14);
     assert!(tools.iter().any(|tool| tool["name"] == "occasion"));
 
     let (list, _, hint) = c.tool("list_matters", json!({})).await;
