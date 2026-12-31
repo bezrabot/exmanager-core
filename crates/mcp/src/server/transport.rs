@@ -97,3 +97,17 @@ pub fn mcp_router(
         .route_service("/mcp", service)
         .layer(from_fn_with_state((callers, challenge), gate))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::allowed_hosts;
+
+    #[test]
+    fn the_issuers_authority_joins_the_loopback_names() {
+        assert_eq!(
+            allowed_hosts("https://mcp.example"),
+            ["localhost", "127.0.0.1", "::1", "mcp.example"]
+        );
+        assert!(allowed_hosts("http://[::1]:42").contains(&"[::1]:42".to_owned()));
+    }
+}
