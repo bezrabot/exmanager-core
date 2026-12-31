@@ -72,6 +72,54 @@ restart() {
         || die "not running: journalctl --user -u exmanager-core-mcp"
 }
 
+loop_stop() {
+    # Never switch the executable underneath a running pass.
+    systemctl --user stop 'exmanager-core-inner-loop@*.timer'
+    systemctl --user stop 'exmanager-core-inner-loop@*.service'
+}
+
+loop_units() {
+    user_units=$HOME/.config/systemd/user
+    stage=$PROJECT/bin/current
+    for template in exmanager-core-inner-loop@.service exmanager-core-inner-loop@.timer; do
+        installed=$user_units/$template
+        target=$(readlink "$installed" || true)
+        case "$target" in
+            ""|"$stage/$template"|"$PROJECT/deploy/$template") ;;
+            *) die "another $template is installed; it was left alone" ;;
+        esac
+        [ ! -e "$installed" ] || [ -L "$installed" ] || die "another $template is installed"
+        # systemd may enable an instance with a link to the resolved release,
+        # not to the stable template name. Recreate only our own such links.
+        for dir in "$user_units" "$user_units/timers.target.wants"; do
+            for instance_link in "$dir"/exmanager-core-inner-loop@*."${template##*.}"; do
+                [ -L "$instance_link" ] && [ "$instance_link" != "$installed" ] || continue
+                case "$(readlink "$instance_link")" in
+                    "$stage/$template"|"$PROJECT/deploy/$template"|"$PROJECT/bin/releases/"*/"$template")
+                        rm "$instance_link" ;;
+                esac
+            done
+        done
+        if [ -f "$stage/$template" ]; then
+            install -d "$user_units"
+            ln -sfn "$stage/$template" "$installed.next"
+            mv -Tf "$installed.next" "$installed"
+        else
+            [ ! -L "$installed" ] || rm "$installed"
+        fi
+    done
+    systemctl --user daemon-reload
+}
+
+loop_start() {
+    [ -f "$PROJECT/bin/current/exmanager-core-inner-loop@.timer" ] || return 0
+    for home in "${AUTH%/*}"/inner-loop/*; do
+        [ -f "$home/enabled" ] && [ -f "$home/fast-agent.yaml" ] || continue
+        instance=$(systemd-escape --template=exmanager-core-inner-loop@.timer "${home##*/}")
+        systemctl --user enable --now "$instance" || return 1
+    done
+}
+
 release() {  # COMMIT: bin/releases/<its first 12 signs>, downloaded and tried unless already there
     short=$(printf %.12s "$1")
     dest=$PROJECT/bin/releases/$short
@@ -129,9 +177,12 @@ auto_cmd() {
     fi
     skip "$short"
     if [ "$(reads current)" != "$old" ]; then
+        loop_stop
         link current "$old"
         [ -z "$before" ] || link previous "$before"
+        loop_units
         restart
+        loop_start
     fi
     die "$short did not answer and was taken back; running $old"
 }
@@ -146,6 +197,7 @@ install_cmd() {
     release "$commit"
     old=$(reads current)
     new=releases/$(printf %.12s "$commit")
+    loop_stop
     if [ "$old" != "$new" ]; then
         [ -n "$old" ] && link previous "$old"
         link current "$new"
@@ -156,13 +208,19 @@ install_cmd() {
         [ "$(readlink -f "$HOME/.config/systemd/user/$unit")" = "$PROJECT/deploy/$unit" ] \
             || die "another $unit is installed in ~/.config/systemd/user; it was left alone"
     done
-    systemctl --user daemon-reload
+    loop_units
     systemctl --user enable exmanager-core-mcp.service exmanager-core-backup.timer
     restart
     systemctl --user start exmanager-core-backup.timer
     systemctl --user enable --now exmanager-core-auto.timer
     name=${EXMANAGER_ISSUER#https://}
-    publish list | grep -q "^https://$name\." || publish "$name" "$EXMANAGER_PORT" --path /signin
+    if command -v publish >/dev/null 2>&1; then
+        publish list | grep -q "^https://$name\." || publish "$name" "$EXMANAGER_PORT" --path /signin
+    fi
+    if [ -f "$PROJECT/bin/current/exmanager-core-inner-loop@.timer" ] || ! command -v publish >/dev/null 2>&1; then
+        healthy || die "the public origin is not answering; the new loop was not started"
+    fi
+    loop_start
     say "running $commit at $EXMANAGER_ISSUER/mcp"
 }
 
@@ -170,10 +228,13 @@ rollback_cmd() {
     old=$(reads previous)
     cur=$(reads current)
     [ -n "$old" ] && [ "$old" != "$cur" ] || die "nothing to roll back to: $cur is the only release"
+    loop_stop
     link current "$old"
     link previous "$cur"
     skip "$cur"
+    loop_units
     restart
+    loop_start
     say "running $old again; one more rollback returns to $cur"
 }
 

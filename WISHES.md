@@ -20,6 +20,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 16. 30 December 2026: Add a small settings form to the web page.
 
+17. 31 December 2026: Run the inner loop and deliver the morning message through the owner's existing UserIO Telegram connection; install and roll back its user units with the ExManager deploy script.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.
