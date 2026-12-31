@@ -68,7 +68,7 @@ pub(super) struct SplitArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(super) struct SearchArgs {
-    /// Words that must all occur in the title or source.
+    /// Words or a natural-language question. Exact hits come before meaning suggestions.
     pub(super) text: String,
 }
 

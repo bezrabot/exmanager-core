@@ -556,5 +556,8 @@ async fn an_unknown_token_gets_nothing() {
     stop.cancel();
 }
 
+#[cfg(unix)]
+#[path = "two_people/memory.rs"]
+mod memory;
 #[path = "two_people/restart.rs"]
 mod restart;

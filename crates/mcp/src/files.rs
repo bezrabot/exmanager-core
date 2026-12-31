@@ -6,6 +6,8 @@ pub(crate) mod recordings;
 mod reminders;
 
 use crate::book::{self, Book, Edit, Find, Refusal};
+use crate::server::memory::{Candidate, Document};
+use crate::views;
 use exmanager_core::Millis;
 use exmanager_core::matters::{Matter, may_see};
 use exmanager_core::occasions::{AgentId, Decision, Occasion};
@@ -17,6 +19,7 @@ use matters_in_files::{Load, OccasionStore, Snapshot, Store, StoreError};
 use plan::{affected, conflict, key, matter_folder, owner, plan, private, refused};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -221,6 +224,34 @@ impl Opened<'_> {
                     .unwrap_or_default(),
             },
         };
+    }
+
+    pub(crate) fn memory_candidates(&self) -> BTreeMap<String, Candidate> {
+        self.matters
+            .iter()
+            .filter_map(|snapshot| {
+                let doc = snapshot.document();
+                let matter = &doc.record;
+                if !matter.viewers.is_empty()
+                    || matter.watcher != *self.person
+                    || !may_see(matter, self.person)
+                {
+                    return None;
+                }
+                Some((
+                    matter.id.0.clone(),
+                    Candidate {
+                        path: snapshot.path().to_owned(),
+                        exact_text: snapshot.text().to_owned(),
+                        document: Document {
+                            id: matter.id.0.clone(),
+                            text: format!("{}\n{}", matter.title, doc.body),
+                        },
+                        view: views::view(&self.book, self.person, matter),
+                    },
+                ))
+            })
+            .collect()
     }
 
     pub(crate) fn revision(&self, id: &str) -> Result<String, Refusal> {
