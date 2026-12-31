@@ -36,6 +36,12 @@ MODEL_OK = json.dumps({"matter": {"title": "Позвонить маме", "due":
 REPLY_TEXT = "Записал: позвонить маме завтра."
 
 
+def flat_prepare(draft):
+    """The shape UserIO answers messages.prepare with."""
+    return {"ok": True, "conversation_id": draft["conversation_id"], "draft_id": draft["id"],
+            "body": draft["body"], "status": "proposed", "expected_attachments": []}
+
+
 class TestChat(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -90,12 +96,14 @@ class TestChat(unittest.IsolatedAsyncioTestCase):
         if name == "userio.messages.prepare":
             request_id = args["request_id"]
             if request_id in self.by_request:
-                return {"ok": True, "draft": dict(self.by_request[request_id])}
+                if self.by_request[request_id]["body"] != args["text"]:
+                    raise RuntimeError("UserIO tool failed")  # as UserIO does
+                return flat_prepare(self.by_request[request_id])
             draft = {"id": f"draft-{len(self.by_request)}", "conversation_id": args["conversation_id"],
                      "body": args["text"]}
             self.by_request[request_id] = draft
             self.drafts[draft["id"]] = draft
-            return {"ok": True, "draft": dict(draft)}
+            return flat_prepare(draft)
         if name == "userio.messages.send":
             draft = self.drafts[args["draft_id"]]
             self.assertEqual(args["expected_text"], draft["body"])
@@ -343,6 +351,42 @@ class TestSecretaryPass(TestChat):
         outcome = await self.one_pass()
         self.assertIn("answered 0", outcome)
         self.assertEqual(len(self.drafts), 1)
+
+
+    async def test_a_lost_prepare_answer_does_not_block_the_message(self):
+        self.messages = [TEXT_MESSAGE]
+        real = self.userio
+        lost = []
+
+        def lose_first_prepare(name, args):
+            result = real(name, args)
+            if name == "userio.messages.prepare" and not lost:
+                lost.append(True)
+                raise RuntimeError("UserIO request did not complete")
+            return result
+
+        self.userio = lose_first_prepare
+        self.model_answers = [MODEL_OK, MODEL_OK.replace('"reply": "', '"reply": "Ещё раз: ')]
+        self.assertIn("failed 1", await self.one_pass(start_at=None))
+        await self.one_pass()
+        self.assertEqual(self.claims()[0]["state"], "sent")
+
+    async def test_a_pass_that_dies_after_releasing_a_claim_keeps_the_message(self):
+        self.messages = [TEXT_MESSAGE]
+        await self.one_pass()
+        entry = next((self.home / "secretary-claims").glob("*.json"))
+        note = json.loads(entry.read_text())
+        note["state"], note["draft_id"] = "claimed", None
+        entry.write_text(json.dumps(note))
+
+        async def broken(name, args):
+            raise RuntimeError("MCP is down")
+
+        working, self.mcp = self.mcp, broken
+        with self.assertRaises(RuntimeError):
+            await self.one_pass()
+        self.mcp = working
+        self.assertIn(TEXT_MESSAGE["message_id"], self.state()["requeue"])
 
 
 class TestPureHelpers(unittest.TestCase):
