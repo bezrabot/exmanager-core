@@ -62,16 +62,23 @@ pub async fn intake(
     files: &Files,
     person: &PersonId,
     source: &str,
+    chat: Option<&str>,
     upload: Option<&Path>,
     settings: &Settings,
 ) -> Result<(), Refusal> {
     let id = source_id(source)?;
     let audio = {
         let opened = files.load(person)?;
-        let path = opened.keep_recording(&id, source, upload, settings.largest_file)?;
+        if let Some(chat) = chat {
+            let chats = opened.chats()?;
+            if chats.reads(chat) != Some(true) || chats.taken(chat, source) {
+                return Ok(());
+            }
+        }
         if has_source(&opened.book, person, source) {
             return Ok(());
         }
+        let path = opened.keep_recording(&id, source, upload, settings.largest_file)?;
         read_recording(&path, settings.largest_file)?
     };
     // Never hold the book lock while waiting for an external service. The
@@ -80,6 +87,15 @@ pub async fn intake(
         .await
         .map_err(|error| Refusal::Invalid(format!("Original kept for retry. {error}")))?;
     let mut opened = files.load(person)?;
+    let chats = if let Some(chat) = chat {
+        let chats = opened.chats()?;
+        if chats.reads(chat) != Some(true) || chats.taken(chat, source) {
+            return Ok(());
+        }
+        Some((chat, chats))
+    } else {
+        None
+    };
     // A concurrent retry may have finished while we were transcribing.
     let edit = transcribed(
         &opened.book,
@@ -89,7 +105,12 @@ pub async fn intake(
         text,
         chrono::Utc::now().timestamp_millis(),
     );
-    opened.write(&edit)
+    opened.write(&edit)?;
+    if let Some((chat, mut chats)) = chats {
+        chats.take(chat, source);
+        opened.keep_chats(&chats)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

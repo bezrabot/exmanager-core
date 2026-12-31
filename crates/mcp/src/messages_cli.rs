@@ -7,14 +7,14 @@ use exmanager_mcp::{
     messages::{self, ChatModel, Message, Outcome},
 };
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::time::Duration;
 
 const USAGE: &str = "usage: exmanager-mcp chats PERSON-ID --data FOLDER \
-                     [CHAT-ID --read yes|no --category NAME | CHAT-ID --forget] | \
+                     [CHAT-ID --read yes|no --category NAME | CHAT-ID --forget | CHAT-ID --check LINK] | \
                      exmanager-mcp message-intake PERSON-ID --data FOLDER --chat ID --link LINK \
-                     --author WHO --at MILLIS --text TEXT [--defer [--matter MATTER-ID] | --model-base URL --model NAME \
+                     --at MILLIS [--author WHO --text TEXT | --message-stdin] [--defer [--matter MATTER-ID] | --model-base URL --model NAME \
                      [--key-file FILE] --timeout-seconds N]";
 
 fn refused(error: impl std::fmt::Display) -> io::Error {
@@ -28,6 +28,7 @@ struct ChatsArgs {
     read: Option<bool>,
     category: Option<String>,
     forget: bool,
+    check: Option<String>,
 }
 
 fn parse_chats(args: impl Iterator<Item = String>) -> Option<ChatsArgs> {
@@ -42,8 +43,10 @@ fn parse_chats(args: impl Iterator<Item = String>) -> Option<ChatsArgs> {
             continue;
         }
         let value = args.next()?;
-        if !matches!(flag.as_str(), "--data" | "--read" | "--category")
-            || value.is_empty()
+        if !matches!(
+            flag.as_str(),
+            "--data" | "--read" | "--category" | "--check"
+        ) || value.is_empty()
             || flags.insert(flag, value).is_some()
         {
             return None;
@@ -63,6 +66,7 @@ fn parse_chats(args: impl Iterator<Item = String>) -> Option<ChatsArgs> {
         read,
         category: flags.remove("--category"),
         forget,
+        check: flags.remove("--check"),
     })
 }
 
@@ -71,8 +75,8 @@ pub fn chats(args: impl Iterator<Item = String>) -> io::Result<()> {
     let args = parse_chats(args).ok_or_else(|| io::Error::other(USAGE))?;
     let files = Files::open(&args.data)?;
     let person = &args.person;
-    match (args.chat, args.read, args.category, args.forget) {
-        (None, None, None, false) => {
+    match (args.chat, args.read, args.category, args.forget, args.check) {
+        (None, None, None, false, None) => {
             for chat in messages::list(&files, person).map_err(refused)?.chats {
                 let read = match chat.read {
                     Some(true) => "yes",
@@ -87,11 +91,17 @@ pub fn chats(args: impl Iterator<Item = String>) -> io::Result<()> {
                 );
             }
         }
-        (Some(chat), None, None, true) => {
+        (Some(chat), None, None, true, None) => {
             messages::forget(&files, person, &chat).map_err(refused)?
         }
-        (Some(chat), Some(read), Some(category), false) => {
+        (Some(chat), Some(read), Some(category), false, None) => {
             messages::decide(&files, person, &chat, read, &category).map_err(refused)?
+        }
+        (Some(chat), None, None, false, Some(link)) => {
+            match messages::check(&files, person, &chat, &link).map_err(refused)? {
+                None => println!("read"),
+                Some(outcome) => println!("{}", outcome_line(outcome, &chat)),
+            }
         }
         _ => return Err(io::Error::other(USAGE)),
     }
@@ -103,13 +113,19 @@ struct Intake {
     data: PathBuf,
     message: Message,
     finder: Option<ChatModel>,
+    from_stdin: bool,
 }
 
 fn parse_intake(mut args: impl Iterator<Item = String>) -> Option<Intake> {
     let person = PersonId(args.next()?);
     let mut flags = BTreeMap::new();
     let mut defer = false;
+    let mut from_stdin = false;
     while let Some(flag) = args.next() {
+        if flag == "--message-stdin" && !from_stdin {
+            from_stdin = true;
+            continue;
+        }
         if flag == "--defer" && !defer {
             defer = true;
             continue;
@@ -137,9 +153,17 @@ fn parse_intake(mut args: impl Iterator<Item = String>) -> Option<Intake> {
     let message = Message {
         chat: flags.remove("--chat")?,
         link: flags.remove("--link")?,
-        author: flags.remove("--author")?,
+        author: if from_stdin {
+            String::new()
+        } else {
+            flags.remove("--author")?
+        },
         at: flags.remove("--at")?.parse().ok()?,
-        text: flags.remove("--text")?,
+        text: if from_stdin {
+            String::new()
+        } else {
+            flags.remove("--text")?
+        },
         matter: if defer {
             flags.remove("--matter")
         } else {
@@ -172,7 +196,27 @@ fn parse_intake(mut args: impl Iterator<Item = String>) -> Option<Intake> {
         finder,
         data,
         person,
+        from_stdin,
     })
+}
+
+// Keep the sender and text out of the subprocess arguments.
+fn message_input(input: &str) -> Option<(&str, &str)> {
+    let (author, text) = input.split_once('\0')?;
+    (input.len() <= 262_144 && !author.trim().is_empty() && !text.trim().is_empty())
+        .then_some((author, text))
+}
+
+fn outcome_line(outcome: Outcome, chat: &str) -> String {
+    match outcome {
+        Outcome::Queued => "queued for chat review".to_owned(),
+        Outcome::Found(count) => format!("found {count}"),
+        Outcome::Nothing => "nothing".to_owned(),
+        Outcome::Taken => "already taken".to_owned(),
+        Outcome::Refused => "refused".to_owned(),
+        Outcome::Undecided { ask: true } => format!("ask: may I read chat {chat}?"),
+        Outcome::Undecided { ask: false } => "undecided".to_owned(),
+    }
 }
 
 /// Take one message. The command prints what happened to it and succeeds in
@@ -181,30 +225,39 @@ pub async fn intake(args: impl Iterator<Item = String>) -> io::Result<()> {
     let Intake {
         person,
         data,
-        message,
+        mut message,
         finder,
+        from_stdin,
     } = parse_intake(args).ok_or_else(|| io::Error::other(USAGE))?;
+    if from_stdin {
+        let mut input = String::new();
+        io::stdin().take(262_145).read_to_string(&mut input)?;
+        let (author, text) = message_input(&input).ok_or_else(|| io::Error::other(USAGE))?;
+        message.author = author.to_owned();
+        message.text = text.to_owned();
+    }
     let files = Files::open(&data)?;
     let outcome = match finder {
         Some(finder) => messages::intake(&files, &person, &message, &finder).await,
         None => messages::defer(&files, &person, &message),
     };
-    let line = match outcome.map_err(refused)? {
-        Outcome::Queued => "queued for chat review".to_owned(),
-        Outcome::Found(count) => format!("found {count}"),
-        Outcome::Nothing => "nothing".to_owned(),
-        Outcome::Taken => "already taken".to_owned(),
-        Outcome::Refused => "refused".to_owned(),
-        Outcome::Undecided { ask: true } => format!("ask: may I read chat {}?", message.chat),
-        Outcome::Undecided { ask: false } => "undecided".to_owned(),
-    };
-    println!("{line}");
+    println!("{}", outcome_line(outcome.map_err(refused)?, &message.chat));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_input_splits_sender_from_message_and_rejects_missing_fields() {
+        assert_eq!(
+            message_input("invented\0two\nlines"),
+            Some(("invented", "two\nlines"))
+        );
+        assert!(message_input("invented").is_none());
+        assert!(message_input("invented\0 ").is_none());
+    }
 
     fn words(text: &str) -> impl Iterator<Item = String> {
         text.split_whitespace().map(str::to_owned)

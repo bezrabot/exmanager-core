@@ -131,12 +131,12 @@ fn finds(person: &PersonId, id: &str, link: &str, promises: &[String], now: Mill
 }
 
 /// A mark in the chat list, or the find itself after an interrupted delivery.
-fn already_taken(book: &Book, chats: &Chats, person: &PersonId, message: &Message) -> bool {
-    chats.taken(&message.chat, &message.link)
+fn already_taken(book: &Book, chats: &Chats, person: &PersonId, chat: &str, link: &str) -> bool {
+    chats.taken(chat, link)
         || book
             .finds
             .iter()
-            .any(|find| find.person == *person && find.source == message.link)
+            .any(|find| find.person == *person && find.source == link)
 }
 
 impl Chats {
@@ -234,7 +234,7 @@ impl Chats {
 }
 
 impl Opened<'_> {
-    fn chats(&self) -> Result<Chats, Refusal> {
+    pub(crate) fn chats(&self) -> Result<Chats, Refusal> {
         read_json(&self.vault()?.join("chats.json"))
             .map(|chats| chats.unwrap_or_default())
             .map_err(|error| Refusal::Invalid(format!("chat list is unavailable: {error}")))
@@ -300,7 +300,7 @@ impl Opened<'_> {
 
     // shortcut: the whole list is rewritten for every message; split it per
     // chat when one person's list grows large.
-    fn keep_chats(&self, chats: &Chats) -> Result<(), Refusal> {
+    pub(crate) fn keep_chats(&self, chats: &Chats) -> Result<(), Refusal> {
         write_json(&self.vault()?.join("chats.json"), chats, true)
             .map_err(|error| Refusal::Invalid(format!("chat list is unavailable: {error}")))
     }
@@ -349,6 +349,21 @@ fn read_gate(
     })
 }
 
+/// Register the one private question, or check an approved source before fetching its body.
+pub fn check(
+    files: &Files,
+    person: &PersonId,
+    chat: &str,
+    link: &str,
+) -> Result<Option<Outcome>, Refusal> {
+    let opened = files.load(person)?;
+    let mut chats = opened.chats()?;
+    if let Some(outcome) = read_gate(&opened, &mut chats, chat)? {
+        return Ok(Some(outcome));
+    }
+    Ok(already_taken(&opened.book, &chats, person, chat, link).then_some(Outcome::Taken))
+}
+
 /// Queue one message from a trusted connection for the next MCP review.
 pub fn defer(files: &Files, person: &PersonId, message: &Message) -> Result<Outcome, Refusal> {
     message_id(message)?;
@@ -377,7 +392,7 @@ fn settled(
     person: &PersonId,
     message: &Message,
 ) -> Result<bool, Refusal> {
-    if !already_taken(&opened.book, chats, person, message) {
+    if !already_taken(&opened.book, chats, person, &message.chat, &message.link) {
         return Ok(false);
     }
     if chats.take(&message.chat, &message.link) {
@@ -589,23 +604,14 @@ mod tests {
             &book,
             &chats,
             &person,
-            &message("invented-chat", LINK)
+            "invented-chat",
+            LINK,
         ));
         crate::book::apply(
             &mut book,
             &finds(&person, &id, LINK, &["invented promise".to_owned()], 42),
         );
-        assert!(already_taken(
-            &book,
-            &chats,
-            &person,
-            &message("invented-chat", LINK)
-        ));
-        assert!(!already_taken(
-            &book,
-            &chats,
-            &other,
-            &message("invented-chat", LINK)
-        ));
+        assert!(already_taken(&book, &chats, &person, "invented-chat", LINK,));
+        assert!(!already_taken(&book, &chats, &other, "invented-chat", LINK,));
     }
 }
