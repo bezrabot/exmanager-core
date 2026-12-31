@@ -7,6 +7,7 @@ use exmanager_core::people::{Directory, Group, GroupId, Membership, Person, Pers
 use exmanager_mcp::book::{Book, Find};
 use exmanager_mcp::callers::Callers;
 use exmanager_mcp::files::Files;
+use exmanager_mcp::server::allowed_hosts;
 use matters_in_files::{Document, Record, record_to_text};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -477,6 +478,7 @@ async fn start_files(files: Files) -> (String, CancellationToken, tokio::task::J
         http::HeaderValue::from_static("Bearer"),
         stop.clone(),
         || NOON,
+        allowed_hosts("http://127.0.0.1"),
     );
     let shutdown = stop.clone();
     let handle = tokio::spawn(async move {

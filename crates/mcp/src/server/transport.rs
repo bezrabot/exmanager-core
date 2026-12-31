@@ -69,6 +69,7 @@ pub async fn serve(
         oauth.challenge(),
         stop.child_token(),
         || chrono::Utc::now().timestamp_millis(),
+        allowed_hosts(oauth.issuer()),
     )
     .merge(oauth::http::routes(oauth));
     axum::serve(listener, router)
@@ -76,17 +77,32 @@ pub async fn serve(
         .await
 }
 
-/// Compose the protected MCP transport with a caller resolver. Tests use
-/// invented callers here; the binary always uses OAuth.
+/// The names `/mcp` answers to: the loopback names of the transport's
+/// DNS-rebinding protection, and the public one, the authority of `issuer`.
+pub fn allowed_hosts(issuer: &str) -> Vec<String> {
+    let mut hosts = StreamableHttpServerConfig::default().allowed_hosts;
+    hosts.push(
+        issuer
+            .split_once("://")
+            .map_or(issuer, |(_, name)| name)
+            .to_owned(),
+    );
+    hosts
+}
+
+/// Compose the protected MCP transport with a caller resolver and the names
+/// it answers to. Tests use invented callers here; the binary always uses OAuth.
 pub fn mcp_router(
     files: Files,
     callers: Arc<dyn Callers>,
     challenge: http::HeaderValue,
     stop: CancellationToken,
     now: fn() -> Millis,
+    hosts: Vec<String>,
 ) -> axum::Router {
     let server = ExManager::new(files, now).with_callers(callers.clone());
     let config = StreamableHttpServerConfig::default()
+        .with_allowed_hosts(hosts)
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_sse_keep_alive(None)
@@ -96,4 +112,18 @@ pub fn mcp_router(
     axum::Router::new()
         .route_service("/mcp", service)
         .layer(from_fn_with_state((callers, challenge), gate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allowed_hosts;
+
+    #[test]
+    fn the_issuers_authority_joins_the_loopback_names() {
+        assert_eq!(
+            allowed_hosts("https://mcp.example"),
+            ["localhost", "127.0.0.1", "::1", "mcp.example"]
+        );
+        assert!(allowed_hosts("http://[::1]:42").contains(&"[::1]:42".to_owned()));
+    }
 }
