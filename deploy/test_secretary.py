@@ -172,6 +172,114 @@ class TestChat(unittest.IsolatedAsyncioTestCase):
         return json.loads((self.home / "secretary-state.json").read_text())
 
 
+
+class TestCounterpartyPhone(TestChat):
+    def setUp(self):
+        super().setUp()
+        self.target = "conv_invented_counterparty"
+        self.peer = "456"
+        self.chat["peer_id"] = self.peer
+        self.letter = {
+            "id": "m1", "reason": "ask:2026-12-29", "to": "invented-doer",
+            "confirm_by": PERSON, "due": 1,
+            "text": "Подскажите, когда ждать вымышленную посылку?\nСпасибо!",
+        }
+        (self.home / "counterparty-reminders.json").write_text(json.dumps({
+            "person": PERSON, "account_ref": ACCOUNT, "endpoint": CONFIG["endpoint"],
+            "token_file": CONFIG["token_file"], "secretary_chat": CHAT,
+            "watcher_peer_id": self.peer, "chats": {"invented-doer": self.target},
+        }))
+        self.sent = []
+        self.recorded = False
+
+    def telegram(self, number, text, *, reply_to="", outgoing=False, author=None, edited_at=0):
+        self.messages.append({
+            "source": {"channel": "telegram", "conversation_kind": "direct", "peer_id": self.peer,
+                       "conversation_id": CHAT, "account_ref": ACCOUNT,
+                       "message_id": f"{ACCOUNT}|{self.peer}:{number}", "provider_message_id": str(number),
+                       "reply_to_provider_message_id": reply_to,
+                       "direction": "outgoing" if outgoing else "incoming"},
+            "author": {"id": author or (ACCOUNT.split(":")[1] if outgoing else self.peer)},
+            "text": text, "at": 1798766400 + number, "edited_at": edited_at, "media": [],
+        })
+
+    def userio(self, name, args):
+        if name == "userio.channels.read" and args["chat_id"] == self.target:
+            return {"ok": True, "chat": dict(self.chat, id=self.target, peer_id="789")}
+        if name == "userio.draft.status":
+            draft = self.by_request.get(args["request_id"])
+            return {"ok": True, "draft": draft or {"state": "absent"}}
+        if name == "userio.messages.prepare":
+            result = super().userio(name, args)
+            self.drafts[result["draft_id"]].update(status="proposed", attachment_upload_ids=[])
+            return result
+        if name == "userio.messages.send":
+            result = super().userio(name, args)
+            draft = self.drafts[args["draft_id"]]
+            self.assertEqual(args["expected_attachments"], [])
+            self.assertIs(args["confirm"], True)
+            self.assertEqual(draft["status"], "proposed")
+            self.sent.append((draft["conversation_id"], draft["body"]))
+            draft.update(status="approved", receipt="telegram:test")
+            if draft["conversation_id"] == CHAT:
+                self.telegram(len(self.messages) + 10, draft["body"], outgoing=True)
+            return result
+        return super().userio(name, args)
+
+    async def mcp(self, name, args):
+        if name == "what_to_say_now":
+            self.assertIs(args["counterparty_drafts"], True)
+            return {"person": PERSON, "drafts": [] if self.recorded else [dict(self.letter)]}
+        if name == "occasion":
+            if args["action"] == "claim":
+                return {"speak": True}
+            self.assertEqual(args["action"], "said")
+            self.assertEqual(args["to"], self.letter["to"])
+            self.assertEqual(args["text"], self.letter["text"])
+            self.recorded = True
+            return {"recorded": True}
+        return await super().mcp(name, args)
+
+    async def ask_once(self):
+        await self.one_pass()
+        await self.one_pass()  # silence is not consent and must not repeat the question
+        [(chat, question)] = self.sent
+        self.assertEqual(chat, CHAT)
+        self.assertIn(f"Получатель: {self.letter['to']}. Чат: {self.target}.", question)
+        self.assertIn(f"\n{self.letter['text']}\n", question)
+        self.assertIn("«да»", question)
+        self.assertFalse(self.recorded)
+        self.assertEqual(self.model_calls, [])
+
+    async def test_reply_yes_sends_the_exact_letter_once(self):
+        await self.ask_once()
+        self.telegram(11, "да", reply_to="10")
+        await self.one_pass()
+        await self.one_pass()
+        self.assertEqual(self.sent[1:], [(self.target, self.letter["text"])])
+        self.assertTrue(self.recorded)
+        self.assertEqual(self.model_calls, [])
+
+    async def test_first_reply_other_than_yes_skips_even_if_yes_follows(self):
+        await self.ask_once()
+        self.telegram(11, "да, но позже", reply_to="10")
+        self.telegram(12, "да", reply_to="10")
+        await self.one_pass()
+        await self.one_pass()
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.recorded)
+        self.assertEqual(self.model_calls, [])
+
+    async def test_old_question_cannot_authorize_an_edited_letter(self):
+        await self.ask_once()
+        self.letter["text"] = "Новый текст."
+        self.telegram(11, "да", reply_to="10")
+        await self.one_pass()
+        self.assertEqual([chat for chat, _ in self.sent], [CHAT, CHAT])
+        self.assertIn("\nНовый текст.\n", self.sent[-1][1])
+        self.assertFalse(self.recorded)
+        self.assertEqual(self.model_calls, [])
+
 class TestSecretaryPass(TestChat):
     async def test_text_message_becomes_matter_and_reply(self):
         self.messages = [TEXT_MESSAGE]

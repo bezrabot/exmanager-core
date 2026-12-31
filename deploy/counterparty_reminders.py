@@ -1,41 +1,35 @@
-"""Review overdue counterparty letters at the watcher's private terminal."""
+"""Review overdue counterparty letters in the watcher's private secretary chat."""
 
-import argparse
 import asyncio
 import hashlib
 import json
 import re
-import sys
-from functools import partial
-from pathlib import Path
-from urllib.parse import urlsplit
 
 from morning_delivery import _matching_draft
-from secretary import mcp_session
-from userio_reader import call
 
 AGENT = "counterparty-reminders"
 
 
-def validate_config(config):
-    fields = ("person", "endpoint", "token_file", "account_ref")
-    if not isinstance(config, dict) or any(
-        not isinstance(config.get(field), str) or not config[field].strip() for field in fields
-    ):
-        raise ValueError("Missing reminder settings")
-    origin = urlsplit(config["endpoint"])
-    if (origin.scheme != "https" or not origin.hostname or origin.username is not None
-            or origin.path not in ("", "/") or origin.query or origin.fragment):
-        raise ValueError("UserIO endpoint must be an HTTPS origin")
-    if not re.fullmatch(r"telegram:[1-9][0-9]*", config["account_ref"]):
-        raise ValueError("A Telegram account is required")
+def validate_config(config, secretary):
+    if (not isinstance(config, dict)
+            or any(config.get(key) != secretary[key] for key in ("person", "endpoint", "token_file"))):
+        raise ValueError("Reminder settings must use the secretary's person and UserIO connection")
+    chat = config.get("secretary_chat")
+    account = config.get("account_ref")
+    if not any(item["conversation_id"] == chat and not item.get("diagnostic")
+               and item["account_ref"] == account for item in secretary["chats"]):
+        raise ValueError("Choose the watcher's private Telegram secretary chat")
+    if not re.fullmatch(r"[1-9][0-9]*", str(config.get("watcher_peer_id", ""))):
+        raise ValueError("Pin the watcher's Telegram peer ID")
+    private_chats = {item["conversation_id"] for item in secretary["chats"]}
     chats = config.get("chats")
     if not isinstance(chats, dict) or any(
         not person.strip() or person == config["person"]
-        or not isinstance(chat, str) or not re.fullmatch(r"conv_[A-Za-z0-9_-]+", chat)
-        for person, chat in chats.items()
+        or not isinstance(target, str) or not re.fullmatch(r"conv_[A-Za-z0-9_-]+", target)
+        or target in private_chats
+        for person, target in chats.items()
     ):
-        raise ValueError("Map counterparty IDs to existing direct UserIO chats")
+        raise ValueError("Map counterparties to existing chats outside the secretary's chats")
 
 
 def request_id(person, draft):
@@ -66,14 +60,13 @@ async def _status(userio, selector, text):
     return draft
 
 
-async def _deliver(mcp, userio, config, draft, chat):
-    text = draft["text"]
-    selector = {"conversation_id": chat, "request_id": request_id(config["person"], draft)}
+async def _deliver_exact(userio, account, chat, key, text, *, still_current=None):
+    selector = {"conversation_id": chat, "request_id": key}
     stored = await _status(userio, selector, text)
     if stored is None:
         try:
             await _call(userio, "userio.messages.prepare", {
-                **selector, "text": text, "account_ref": config["account_ref"],
+                **selector, "text": text, "account_ref": account,
             })
         except RuntimeError:
             pass  # The response may be lost after the durable write.
@@ -84,7 +77,7 @@ async def _deliver(mcp, userio, config, draft, chat):
     exact = {"draft_id": stored["id"], "confirm": True, "expected_text": text,
              "expected_chat_id": chat, "expected_attachments": []}
     if stored["status"] == "proposed":
-        if draft not in await _drafts(mcp, config["person"]):
+        if still_current is not None and not await still_current():
             return False
         try:
             await _call(userio, "userio.messages.send", exact)
@@ -100,71 +93,119 @@ async def _deliver(mcp, userio, config, draft, chat):
     return True
 
 
-async def review(config, mcp, userio, confirm):
+
+async def deliver_approved(config, mcp, userio, draft, chat):
+    """The PR 41 sender: only the previously approved snapshot can be sent."""
     person = config["person"]
-    recorded = 0
-    for draft in await _drafts(mcp, person):
-        chat = config["chats"].get(draft["to"])
-        if chat is None:
+
+    async def still_current():
+        return draft in await _drafts(mcp, person)
+
+    if not await still_current():
+        return False
+    target = await _call(userio, "userio.channels.read", {
+        "channel": "telegram", "chat_id": chat, "history_limit": 1, "include_images": False,
+    })
+    peer = target.get("chat") or {}
+    if (not target.get("ok") or peer.get("id") != chat or peer.get("source") != "telegram"
+            or peer.get("account_ref") != config["account_ref"]
+            or peer.get("conversation_kind") != "direct"
+            or not re.fullmatch(r"[1-9][0-9]*", str(peer.get("peer_id")))
+            or str(peer.get("peer_id")) == str(config["watcher_peer_id"])):
+        raise RuntimeError("The configured recipient is not a counterparty chat on this Telegram account")
+    occasion = {key: draft[key] for key in ("id", "reason")}
+    claim = await mcp("occasion", {**occasion, "action": "claim", "agent": AGENT})
+    if not claim["speak"] and claim.get("standing", {}).get("Claimed", {}).get("by") != AGENT:
+        return False
+    if not await _deliver_exact(userio, config["account_ref"], chat, request_id(person, draft),
+                                draft["text"], still_current=still_current):
+        return False
+    result = await mcp("occasion", {
+        **occasion, "action": "said", "agent": AGENT, "to": draft["to"], "text": draft["text"],
+    })
+    if result.get("recorded") is not True:
+        raise RuntimeError("The receipt is safe in UserIO, but ExManager did not record the send")
+    return True
+
+
+QUESTION_PREFIX = "Отправить письмо контрагенту?"
+
+
+def question(config, draft, target):
+    # The identifier binds the visible question to the entire snapshot and route.
+    binding = [config[key] for key in ("person", "endpoint", "account_ref",
+                                       "secretary_chat", "watcher_peer_id")]
+    snapshot = json.dumps([binding, draft, target], sort_keys=True, ensure_ascii=False)
+    key = "exm-reminder-question-" + hashlib.sha256(snapshot.encode()).hexdigest()[:48]
+    text = (f"{QUESTION_PREFIX}\n"
+            f"Получатель: {draft['to']}. Чат: {target}.\n\n{draft['text']}\n\n"
+            "Ответьте именно на это сообщение словом «да», чтобы отправить. "
+            f"Другой ответ пропустит письмо.\nНомер черновика: {key[-48:]}.")
+    return key, text
+
+
+def replies_by_question(config, messages):
+    """Map exact outgoing question text to its authenticated incoming Telegram replies."""
+    peer = str(config["watcher_peer_id"])
+    account = config["account_ref"]
+    coordinates = {
+        "account_ref": account, "conversation_id": config["secretary_chat"], "peer_id": peer,
+        "channel": "telegram", "conversation_kind": "direct",
+    }
+    questions, replies = {}, {}
+    for message in messages:
+        source = message.get("source") or {}
+        native = source.get("provider_message_id")
+        if (any(source.get(key) != value for key, value in coordinates.items())
+                or not isinstance(native, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", native)):
             continue
-        if confirm(draft, chat) is not True:
+        author = message.get("author") or {}
+        text = message.get("text")
+        if (source.get("direction") == "outgoing" and author.get("id") == account.split(":")[1]
+                and isinstance(text, str) and text.startswith(QUESTION_PREFIX)):
+            questions.setdefault(text, []).append((native, message))
+        parent = source.get("reply_to_provider_message_id")
+        if (source.get("direction") == "incoming" and author.get("id") == peer
+                and author.get("is_bot") is not True and isinstance(parent, str)
+                and re.fullmatch(r"[1-9][0-9]{0,9}", parent) and int(native) > int(parent)):
+            replies.setdefault(parent, []).append((int(native), message))
+    grouped = {}
+    consumed = set()
+    for text, anchors in questions.items():
+        answers = [answer for native, _ in anchors for answer in replies.get(native, [])]
+        consumed.update(answer["source"]["message_id"] for _, answer in answers)
+        if len(anchors) == 1 and not anchors[0][1].get("edited_at") and answers:
+            grouped[text] = min(answers, key=lambda answer: answer[0])[1]
+    return grouped, consumed
+
+
+def explicit_yes(reply):
+    body = reply.get("text")
+    return (isinstance(body, str) and body.strip().casefold() == "да"
+            and not reply.get("media") and not reply.get("edited_at"))
+
+
+async def review_chat(config, mcp, userio, batch, decisions, save):
+    """Show each snapshot once; persist yes/no before touching a counterparty."""
+    chat = config["secretary_chat"]
+    if str(batch["chat"].get("peer_id")) != str(config["watcher_peer_id"]):
+        raise ValueError("The secretary chat is not the watcher's pinned Telegram peer")
+    if not batch["history_scoped"]:
+        raise ValueError("The history does not belong to the watcher's secretary chat")
+    answers, consumed = replies_by_question(config, batch["history"])
+    for draft in await _drafts(mcp, config["person"]):
+        target = config["chats"].get(draft["to"])
+        if target is None:
             continue
-        if draft not in await _drafts(mcp, person):
-            continue  # Closed, edited, no longer due, or already handled while on screen.
-        target = await _call(userio, "userio.channels.read", {
-            "channel": "telegram", "chat_id": chat, "history_limit": 1, "include_images": False,
-        })
-        peer = target.get("chat") or {}
-        if (not target.get("ok") or peer.get("id") != chat or peer.get("source") != "telegram"
-                or peer.get("account_ref") != config["account_ref"]
-                or peer.get("conversation_kind") != "direct"):
-            raise RuntimeError("The configured recipient is not a direct chat on this Telegram account")
-        occasion = {key: draft[key] for key in ("id", "reason")}
-        claim = await mcp("occasion", {**occasion, "action": "claim", "agent": AGENT})
-        if not claim["speak"] and claim.get("standing", {}).get("Claimed", {}).get("by") != AGENT:
-            continue
-        if not await _deliver(mcp, userio, config, draft, chat):
-            continue
-        result = await mcp("occasion", {
-            **occasion, "action": "said", "agent": AGENT,
-            "to": draft["to"], "text": draft["text"],
-        })
-        if result.get("recorded") is not True:
-            raise RuntimeError("The receipt is safe in UserIO, but ExManager did not record the send")
-        recorded += 1
-    return recorded
-
-
-def terminal_confirm(draft, chat):
-    # repr keeps embedded terminal control characters out of the approval UI.
-    print(f"Получатель: {draft['to']!r}. Чат: {chat!r}.")
-    print(f"Черновик: {draft['text']!r}")
-    return input("Отправить именно этот текст? Введите «да», чтобы отправить: ").strip().lower() == "да"
-
-
-async def run(home):
-    config = json.loads((home / "counterparty-reminders.json").read_text())
-    validate_config(config)
-    async with mcp_session(home) as mcp:
-        recorded = await review(config, mcp, partial(call, config), terminal_confirm)
-    print(f"Подтверждена доставка писем: {recorded}.")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("home", type=Path, help="private FastAgent home for the watcher")
-    args = parser.parse_args()
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
-        print("Для согласия владельца нужен личный интерактивный терминал.", file=sys.stderr)
-        return 2
-    try:
-        asyncio.run(run(args.home.resolve()))
-    except (Exception, KeyboardInterrupt):
-        print("Проверка остановлена. Перед повтором сохраните исходный чат и черновик UserIO.",
-              file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+        key, text = question(config, draft, target)
+        if key not in decisions:
+            await _deliver_exact(userio, config["account_ref"], chat, key, text)
+            decisions[key] = "waiting"
+            save()
+        if decisions[key] == "waiting" and text in answers:
+            decisions[key] = "approved" if explicit_yes(answers[text]) else "skipped"
+            save()
+        if decisions[key] == "approved" and await deliver_approved(config, mcp, userio, draft, target):
+            decisions[key] = "sent"
+            save()
+    return consumed
