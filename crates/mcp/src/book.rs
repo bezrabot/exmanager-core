@@ -79,6 +79,86 @@ pub fn find_visible<'a>(
         .ok_or_else(|| Refusal::NotFound(id.to_owned()))
 }
 
+/// Who holds the work of a matter, seen from one person. The one who needs it
+/// does it themselves unless somebody else took it or was handed it: that
+/// state is free to take, a matter another person does is not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holding {
+    /// The caller does it.
+    Mine,
+    /// Another named person does it.
+    Theirs(PersonId),
+    /// Nobody else holds it, so the caller may take it.
+    Free,
+}
+
+pub fn holding(matter: &Matter, caller: &PersonId) -> Holding {
+    match &matter.doer {
+        Party::Person(who) if who == caller => Holding::Mine,
+        Party::Person(who) if *who == matter.needed_by => Holding::Free,
+        Party::Person(who) => Holding::Theirs(who.clone()),
+        Party::Group(_) => Holding::Free,
+    }
+}
+
+fn held_by(matter: &Matter) -> String {
+    match &matter.doer {
+        Party::Person(who) => format!("{} holds this matter", who.0),
+        Party::Group(id) => format!("group {} does this matter", id.0),
+    }
+}
+
+/// One action on who does a matter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Take {
+    /// The caller becomes the doer.
+    Hold,
+    /// The caller gives the work back to whoever needs it.
+    Release,
+    /// The watcher gives the work to one person who sees the matter.
+    HandTo(PersonId),
+}
+
+/// A person who sees the matter takes it, releases what they hold, or, as the
+/// watcher, hands it on. Holding nothing changes, so a repeated call is safe.
+pub fn take(book: &Book, caller: &PersonId, id: &str, action: Take) -> Result<Edit, Refusal> {
+    let before = find_visible(book, caller, id)?;
+    let mut after = before.clone();
+    match action {
+        Take::Hold => match holding(before, caller) {
+            Holding::Theirs(_) => return Err(Refusal::NotAllowed(held_by(before))),
+            _ => after.doer = Party::Person(caller.clone()),
+        },
+        Take::Release => {
+            if holding(before, caller) != Holding::Mine {
+                return Err(Refusal::NotAllowed(held_by(before)));
+            }
+            after.doer = before.needed_by.clone();
+        }
+        Take::HandTo(person) => {
+            if before.watcher != *caller {
+                return Err(Refusal::NotAllowed(
+                    "only the watcher of a matter hands it on".into(),
+                ));
+            }
+            if !may_see(before, &person) {
+                return Err(Refusal::NotAllowed(format!(
+                    "{} does not see this matter; share it first?",
+                    person.0
+                )));
+            }
+            after.doer = Party::Person(person);
+        }
+    }
+    if after == *before {
+        return Ok(Edit::default());
+    }
+    Ok(Edit {
+        matters: vec![(Some(before.clone()), after)],
+        ..Edit::default()
+    })
+}
+
 /// A new matter as the caller describes it. Empty parties mean the caller.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NewMatter {

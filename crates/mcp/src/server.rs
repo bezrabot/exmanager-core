@@ -161,6 +161,7 @@ impl ExManager {
         let filter = Filter {
             within: args.within,
             all_states: args.all_states,
+            held: args.held.as_deref().map(views::parse_held).transpose()?,
         };
         self.read(&parts, move |book, who| {
             let matters = views::list(book, who, &filter)?;
@@ -239,6 +240,20 @@ impl ExManager {
             }
             let edit = book::change(&opened.book, who, &id, change(args)?)?;
             write_answer(opened, who, edit)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Take a matter you see so you do it (it fails while another person holds it), release what you hold back to whoever needs it, or, as its watcher, hand it to a person who sees it."
+    )]
+    async fn take_matter(
+        &self,
+        Parameters(args): Parameters<TakeArgs>,
+        Extension(parts): Extension<http::request::Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.write(&parts, move |book, who| {
+            book::take(book, who, &args.id, args.action()?)
         })
         .await
     }

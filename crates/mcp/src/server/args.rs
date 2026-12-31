@@ -1,4 +1,4 @@
-use crate::book::Refusal;
+use crate::book::{Refusal, Take};
 use crate::files::OccasionAction;
 use exmanager_core::occasions::AgentId;
 use exmanager_core::people::PersonId;
@@ -12,6 +12,8 @@ pub(super) struct ListArgs {
     /// Include done and dropped matters.
     #[serde(default)]
     pub(super) all_states: bool,
+    /// `mine`: only what the person holds; `free`: only what nobody else holds.
+    pub(super) held: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -57,6 +59,27 @@ pub(super) struct ChangeArgs {
     pub(super) share_with: Vec<String>,
     #[serde(default)]
     pub(super) unshare: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub(super) struct TakeArgs {
+    pub(super) id: String,
+    /// Give the held work back to whoever needs it.
+    #[serde(default)]
+    pub(super) release: bool,
+    /// As the watcher, hand the work to this person who sees the matter.
+    pub(super) hand_to: Option<String>,
+}
+
+impl TakeArgs {
+    pub(super) fn action(&self) -> Result<Take, Refusal> {
+        match (self.release, self.hand_to.as_deref()) {
+            (false, None) => Ok(Take::Hold),
+            (true, None) => Ok(Take::Release),
+            (false, Some(to)) => Ok(Take::HandTo(PersonId(to.into()))),
+            (true, Some(_)) => Err(Refusal::Invalid("use release or hand_to, not both".into())),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
