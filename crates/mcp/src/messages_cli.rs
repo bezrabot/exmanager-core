@@ -14,7 +14,7 @@ use std::time::Duration;
 const USAGE: &str = "usage: exmanager-mcp chats PERSON-ID --data FOLDER \
                      [CHAT-ID --read yes|no --category NAME | CHAT-ID --forget] | \
                      exmanager-mcp message-intake PERSON-ID --data FOLDER --chat ID --link LINK \
-                     --author WHO --at MILLIS --text TEXT [--defer | --model-base URL --model NAME \
+                     --author WHO --at MILLIS --text TEXT [--defer [--matter MATTER-ID] | --model-base URL --model NAME \
                      [--key-file FILE] --timeout-seconds N]";
 
 fn refused(error: impl std::fmt::Display) -> io::Error {
@@ -123,6 +123,7 @@ fn parse_intake(mut args: impl Iterator<Item = String>) -> Option<Intake> {
                 | "--author"
                 | "--at"
                 | "--text"
+                | "--matter"
                 | "--model-base"
                 | "--model"
                 | "--key-file"
@@ -139,6 +140,11 @@ fn parse_intake(mut args: impl Iterator<Item = String>) -> Option<Intake> {
         author: flags.remove("--author")?,
         at: flags.remove("--at")?.parse().ok()?,
         text: flags.remove("--text")?,
+        matter: if defer {
+            flags.remove("--matter")
+        } else {
+            None
+        },
     };
     let finder = if defer {
         if flags.len() != 1 {
@@ -157,10 +163,14 @@ fn parse_intake(mut args: impl Iterator<Item = String>) -> Option<Intake> {
             longest_wait: Duration::from_secs(seconds),
         })
     };
+    let data = flags.remove("--data")?.into();
+    if !flags.is_empty() {
+        return None;
+    }
     Some(Intake {
         message,
         finder,
-        data: flags.remove("--data")?.into(),
+        data,
         person,
     })
 }

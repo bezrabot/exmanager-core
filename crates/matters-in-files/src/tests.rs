@@ -24,6 +24,7 @@ fn matter_round_trip_preserves_every_field() {
         due: Some(i64::MIN),
         source: Some("lines\n  with spaces\n".into()),
         state: State::Open,
+        herder: None,
         waits_for: vec![
             Wait::Matter(MatterId("other,matter".into())),
             Wait::Until(i64::MAX),

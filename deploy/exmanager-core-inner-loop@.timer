@@ -2,6 +2,7 @@
 Description=Pass over ExManager reminders and approved chats every three hours (%i)
 
 [Timer]
+OnCalendar=*-*-* 07:00:00 Europe/Moscow
 OnActiveSec=1s
 OnUnitInactiveSec=3h
 

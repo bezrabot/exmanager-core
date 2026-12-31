@@ -32,6 +32,11 @@ jobs:
       - run: cargo test --locked
       - run: sh deploy/test-backup.sh
       - run: sh deploy/test-auto.sh
+      - run: python3 -m unittest discover -s deploy
+      - name: Encrypted vaults with a real gocryptfs
+        run: |
+          sudo apt-get install -y -qq fuse3 >/dev/null
+          sh deploy/test-vault.sh
       - name: No file over 800 lines
         run: |
           long=$(git ls-files 'crates/*.rs' | xargs wc -l | awk '$2 != "total" && $1 > 800')

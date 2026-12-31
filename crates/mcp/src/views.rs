@@ -2,10 +2,12 @@
 //! is absent from lists, counts, search, paths and links, as if it did not
 //! exist.
 
-use crate::book::{Book, Find, Refusal, visible, waiting_finds};
+use crate::book::{Book, Find, Holding, Refusal, holding, visible, waiting_finds};
 use crate::matter_graph::MatterGraph;
 use exmanager_core::Millis;
-use exmanager_core::matters::{Matter, MatterId, Party, State, Wait, may_see};
+use exmanager_core::matters::{
+    HerderWork, Matter, MatterId, Party, State, Wait, WorkState, may_see,
+};
 use exmanager_core::people::{GroupId, PersonId};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -35,6 +37,8 @@ pub struct MatterView {
     pub shared_with: Vec<String>,
     pub due: Option<i64>,
     pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub herder: Option<HerderWork>,
 }
 
 pub fn party(party: &Party) -> String {
@@ -85,6 +89,10 @@ fn wait(graph: &MatterGraph<'_>, wait: &Wait) -> Option<String> {
 
 fn startable(graph: &MatterGraph<'_>, matter: &Matter, now: Millis) -> bool {
     matter.state == State::Open
+        && matter
+            .herder
+            .as_ref()
+            .is_none_or(|work| work.state == WorkState::Cancelled)
         && !matter.waits_for.iter().any(|wait| match wait {
             Wait::Matter(_) => false,
             Wait::Until(at) => now < *at,
@@ -99,10 +107,15 @@ pub fn view(book: &Book, caller: &PersonId, matter: &Matter, now: Millis) -> Mat
             .filter(|m| m.id != matter.id)
             .chain(std::iter::once(matter).filter(|m| may_see(m, caller))),
     );
-    graph_view(&graph, matter, now)
+    graph_view(&graph, caller, matter, now)
 }
 
-fn graph_view(graph: &MatterGraph<'_>, matter: &Matter, now: Millis) -> MatterView {
+fn graph_view(
+    graph: &MatterGraph<'_>,
+    caller: &PersonId,
+    matter: &Matter,
+    now: Millis,
+) -> MatterView {
     let doer_warning = match &matter.doer {
         Party::Person(person) if !may_see(matter, person) => {
             Some(format!("{} does not see this matter; share it?", person.0))
@@ -143,6 +156,7 @@ fn graph_view(graph: &MatterGraph<'_>, matter: &Matter, now: Millis) -> MatterVi
         shared_with: matter.viewers.iter().map(|p| p.0.clone()).collect(),
         due: matter.due,
         source: matter.source.clone(),
+        herder: matter.herder.clone().filter(|_| &matter.watcher == caller),
     }
 }
 
@@ -153,6 +167,19 @@ pub struct Filter {
     pub within: Option<String>,
     /// Closed ones too.
     pub all_states: bool,
+    /// `Mine`: only what the caller does; `Free`: only what nobody else holds.
+    pub held: Option<Holding>,
+}
+
+/// `mine` or `free` for the [`Filter::held`] field.
+pub fn parse_held(text: &str) -> Result<Holding, Refusal> {
+    match text {
+        "mine" => Ok(Holding::Mine),
+        "free" => Ok(Holding::Free),
+        other => Err(Refusal::Invalid(format!(
+            "held {other} is not one of mine, free"
+        ))),
+    }
 }
 
 pub fn list(
@@ -175,7 +202,16 @@ pub fn list(
     Ok(matters
         .iter()
         .filter(|m| filter.all_states || m.state == State::Open)
-        .map(|m| graph_view(&graph, m, now))
+        .filter(|m| {
+            filter.held.as_ref().is_none_or(|held| match held {
+                // `free` also shows what the caller holds: nobody else holds it.
+                Holding::Mine => holding(m, caller) == Holding::Mine,
+                Holding::Free => !matches!(holding(m, caller), Holding::Theirs(_)),
+                // `theirs` is never parsed from a request; nothing to show.
+                Holding::Theirs(_) => false,
+            })
+        })
+        .map(|m| graph_view(&graph, caller, m, now))
         .collect())
 }
 
@@ -190,7 +226,7 @@ pub fn search(book: &Book, caller: &PersonId, text: &str, now: Millis) -> Vec<Ma
             let hay = format!("{} {}", m.title, m.source.as_deref().unwrap_or("")).to_lowercase();
             words.iter().all(|word| hay.contains(word.as_str()))
         })
-        .map(|m| graph_view(&graph, m, now))
+        .map(|m| graph_view(&graph, caller, m, now))
         .collect()
 }
 
@@ -438,6 +474,35 @@ mod tests {
                 .as_deref(),
             Some("Wait cycle: shared -> shared. Which link should be removed?")
         );
+    }
+
+    #[test]
+    fn the_held_filter_shows_what_one_holds_and_what_is_free() {
+        let mut book = two_people();
+        // Boris holds the shared matter now.
+        book.matters[3].doer = Party::Person(person("boris"));
+        let held = |who: &str, held: Holding| {
+            list(
+                &book,
+                &person(who),
+                &Filter {
+                    held: Some(held),
+                    ..Filter::default()
+                },
+                0,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<String>>()
+        };
+        assert_eq!(held("boris", Holding::Mine), ["b-top", "shared"]);
+        assert_eq!(held("boris", Holding::Free), ["b-top", "shared"]);
+        assert_eq!(held("anna", Holding::Mine), ["a-top", "a-sub"]);
+        assert_eq!(held("anna", Holding::Free), ["a-top", "a-sub"]);
+        assert_eq!(parse_held("mine"), Ok(Holding::Mine));
+        assert_eq!(parse_held("free"), Ok(Holding::Free));
+        assert!(parse_held("theirs").is_err());
     }
 
     #[test]

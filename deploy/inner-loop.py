@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from zoneinfo import ZoneInfo
+
+from model_gateway import Gateway, GatewayStop
+from morning_delivery import morning_window, post_morning
 
 INSTRUCTION = (
     "Find concrete commitments made by the author in one chat message. "
@@ -33,8 +35,7 @@ def promises(reply):
 def preview_time(policy, now):
     if not re.fullmatch(r"invented-[a-z0-9][a-z0-9-]*", policy["person"]):
         raise ValueError("the morning preview is only for invented people")
-    local = now.astimezone(ZoneInfo(policy["timezone"]))
-    return local if 6 <= local.hour < 10 else None
+    return morning_window(policy, now)
 
 
 def morning_message(matters, person, now, previous):
@@ -159,10 +160,12 @@ async def call(client, name, args):
     return json.loads(result.content[0].text)
 
 
-async def run(home):
+async def run(home, gateway, mode):
     from fast_agent import FastAgent
-    from fast_agent.mcp.gen_client import gen_client
+    from fast_agent.mcp.oauth_client import suppress_interactive_oauth
 
+    key_file = home / "gateway.key"
+    review_enabled = mode == "run" and key_file.is_file() and (gateway / "settings.json").is_file()
     fast = FastAgent(
         "ExManager inner loop",
         home=home,
@@ -175,9 +178,17 @@ async def run(home):
 
     @fast.agent(
         name="reviewer", instruction=INSTRUCTION, use_history=False, skills=False,
+        model=None if review_enabled else "passthrough",
     )
     async def reviewer():
         pass
+
+    with suppress_interactive_oauth():
+        return await run_signed_in(fast, home, gateway, mode, key_file if review_enabled else None)
+
+
+async def run_signed_in(fast, home, gateway, mode, key_file):
+    from fast_agent.mcp.gen_client import gen_client
 
     async with fast.run() as app:
         registry = fast.context.server_registry
@@ -185,6 +196,13 @@ async def run(home):
         if server is None or server.management != "client" or server.transport != "http":
             raise ValueError("configure a client-managed HTTP MCP server named exmanager")
         async with gen_client("exmanager", registry) as client:
+            if mode != "run":
+                view = await call(client, "list_matters", {"all_states": True})
+                with Gateway(gateway) as model_gateway:
+                    print(json.dumps(model_gateway.report(
+                        view["person"], view["matters"], administrator=mode == "admin",
+                    ), ensure_ascii=False))
+                return True
             response = await call(client, "what_to_say_now", {
                 "agent": "exmanager-inner-loop", "post_to_inbox": True,
             })
@@ -197,39 +215,82 @@ async def run(home):
             except Exception:
                 morning_ok = False
                 print("Test morning message failed; check the private test settings.", file=sys.stderr)
+            try:
+                if await post_morning(partial(call, client), home, datetime.now(timezone.utc), morning_message):
+                    print("Confirmed one morning message through UserIO.", flush=True)
+            except Exception:
+                morning_ok = False
+                print("UserIO morning delivery needs attention; check the private settings and receipt.", file=sys.stderr)
+            if key_file is None:
+                print("No model gateway configured for this loop; pending chats stay queued.", flush=True)
+                return morning_ok
+            with Gateway(gateway) as model_gateway:
+                review_ok = await review(client, app["reviewer"], model_gateway, key_file.read_text().strip())
+            return morning_ok and review_ok
 
-            attempted = set()
-            reviewed = failures = 0
-            while True:
-                batch = await call(client, "review_chat_messages", {})
-                fresh = [message for message in batch["messages"] if message["link"] not in attempted]
-                if not fresh:
-                    break
-                for message in fresh:
-                    link = message["link"]
-                    attempted.add(link)
-                    try:
-                        reply = await app["reviewer"].send(json.dumps(message, ensure_ascii=False))
-                        findings = promises(reply)
-                        outcome = await call(client, "review_chat_messages", {
-                            "link": link, "promises": findings,
-                        })
-                        reviewed += int(outcome["reviewed"])
-                    except Exception:
-                        # Keep the original queued; never log private data or model responses.
-                        failures += 1
-            print(f"Reviewed {reviewed} messages; {failures} left for retry.", flush=True)
-            return morning_ok and failures == 0
+
+async def review(client, reviewer, gateway, key):
+    attempted = set()
+    reviewed = failures = 0
+    while True:
+        batch = await call(client, "review_chat_messages", {})
+        fresh = [message for message in batch["messages"] if message["link"] not in attempted]
+        if not fresh:
+            break
+        person = batch["person"]
+        try:
+            for message in fresh:
+                link = message["link"]
+                attempted.add(link)
+                try:
+                    reply = await gateway.send(reviewer, person, key, message)
+                    findings = promises(reply)
+                    outcome = await call(client, "review_chat_messages", {
+                        "link": link, "promises": findings,
+                    })
+                    reviewed += int(outcome["reviewed"])
+                except GatewayStop:
+                    raise
+                except Exception:
+                    # Keep the original queued; never log private data or model responses.
+                    failures += 1
+        except GatewayStop as error:
+            print(f"{error} Reviewed {reviewed} messages; remaining messages stay queued.", flush=True)
+            return False
+    print(f"Reviewed {reviewed} messages; {failures} left for retry.", flush=True)
+    return failures == 0
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("home", type=Path, help="private FastAgent home for one person")
+    parser.add_argument("home", nargs="?", type=Path, help="private FastAgent home for one person")
+    parser.add_argument("--gateway", required=True, type=Path, help="private gateway directory")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--report", choices=["person", "admin"])
+    action.add_argument("--unconfirmed", action="store_true")
+    action.add_argument("--resolve", nargs=2, metavar=("RUN_ID", "TOKENS_OR_UNKNOWN"))
     args = parser.parse_args()
+    if args.home is None and not (args.resolve or args.unconfirmed):
+        parser.error("a FastAgent home is required for the loop or a report")
     try:
-        return 0 if asyncio.run(run(args.home.resolve())) else 1
+        if not (args.resolve or args.unconfirmed):
+            return 0 if asyncio.run(run(args.home.resolve(), args.gateway.resolve(), args.report or "run")) else 1
+        with Gateway(args.gateway.resolve()) as gateway:
+            if args.unconfirmed:
+                print(json.dumps(gateway.unconfirmed()))
+                return 0
+            if args.resolve:
+                run_id, tokens = args.resolve
+                run_id = int(run_id)
+                count = None if tokens == "unknown" else int(tokens)
+                gateway.resolve(run_id, count)
+                print(json.dumps({"id": run_id, "tokens": count}))
+                return 0
+    except GatewayStop as error:
+        print(error, file=sys.stderr)
+        return 1
     except Exception:
-        print("Inner loop pass failed; check the per-person FastAgent configuration and MCP sign-in.", file=sys.stderr)
+        print("Inner loop command failed; check the private gateway, FastAgent configuration and MCP sign-in.", file=sys.stderr)
         return 1
 
 

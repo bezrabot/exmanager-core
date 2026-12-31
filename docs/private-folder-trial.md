@@ -80,7 +80,7 @@ Against it: file count, sizes and directory shape are visible in the ciphertext;
 - **A search service on TCP loopback is open to every user of the machine.** GrepMesh binds `127.0.0.1:9419`; without a network namespace bob asked alice's GrepMesh and got her hits. Each person's search must run in its own pod or network namespace, or listen on a socket only that person can open.
 - **GrepMesh writes its index to `$HOME/.cache`.** `HOME`, the XDG dirs and `TMPDIR` must point into the open folder, otherwise the index of private text lands in plain text outside.
 - **Secret text in command lines leaks to the system log** (sudo, audit). Queries go to the search on stdin or over the socket, never as arguments.
-- **The key must not sit on the disk.** Here it lived on a tmpfs; after a restart the folder is closed until somebody gives the key. Who gives it (the person's sign-in, a key service) is still open.
+- **The key must not sit on the disk.** Here it lived on a tmpfs; after a restart the folder is closed until somebody gives the key. On the installed server the administrator gives it: the key is kept off the server, lives only in RAM and is given again after a restart of the machine ([sign-in.md](sign-in.md#private-vaults)).
 - **Swap and process memory**: an open folder's plain text lives in the memory of gocryptfs and of the search. Root can read process memory on purpose, as design.md already says. Swap had no hits here but should be encrypted or off on the node.
 - **A dead FUSE mount fools `mountpoint(1)`**: after a crash use the mount table (`/proc/mounts`) to see it and unmount it.
 

@@ -16,12 +16,22 @@ for r in aaaaaaaaaaaa bbbbbbbbbbbb cccccccccccc; do
     : > "$project/bin/releases/$r/exmanager-mcp"
     chmod +x "$project/bin/releases/$r/exmanager-mcp"
 done
+for r in bbbbbbbbbbbb cccccccccccc; do
+    cp "$project/deploy"/exmanager-core-inner-loop@.* "$project/bin/releases/$r/"
+done
+loop_home=$HOME/.local/state/exmanager-core/inner-loop/invented_owner
+mkdir -p "$loop_home"
+touch "$loop_home/fast-agent.yaml" "$loop_home/enabled"
+unit=$HOME/.config/systemd/user/exmanager-core-inner-loop@.timer
+legacy=$HOME/.config/systemd/user/exmanager-core-inner-loop@invented_owner.timer
+mkdir -p "$(dirname "$legacy")"
+ln -s "$project/deploy/exmanager-core-inner-loop@.timer" "$legacy"
 ln -s releases/aaaaaaaaaaaa "$project/bin/current"
 fake() { printf '#!/bin/sh\n%s\n' "$2" > "$fakes/$1"; chmod +x "$fakes/$1"; }
 fake gh 'case "$*" in *"repo view"*) echo invented/repo ;; *) cat "$HOME/newest" ;; esac'
 fake git 'exit 0'
 fake publish 'echo https://invented.example'
-fake systemctl 'case "$*" in *link*) mkdir -p "$HOME/.config/systemd/user"; ln -sf "$3" "$HOME/.config/systemd/user/" ;; esac'
+fake systemctl 'echo "$*" >> "$HOME/systemctl.log"; case "$*" in *link*) mkdir -p "$HOME/.config/systemd/user"; ln -sf "$3" "$HOME/.config/systemd/user/" ;; esac'
 # release cccccccccccc does not answer
 fake curl 'case "$(readlink "$HOME/agents-projects/exmanager-core/bin/current")" in
 *cccc*) echo 502 ;;
@@ -35,6 +45,9 @@ current() { readlink "$project/bin/current"; }
 echo bbbbbbbbbbbbbbbb > "$HOME/newest"
 auto
 [ "$(current)" = releases/bbbbbbbbbbbb ]
+[ "$(readlink "$unit")" = "$project/bin/current/exmanager-core-inner-loop@.timer" ]
+[ ! -L "$legacy" ]
+grep -q -F 'enable --now exmanager-core-inner-loop@invented_owner.timer' "$HOME/systemctl.log"
 
 echo cccccccccccccccc > "$HOME/newest"
 if auto; then echo "a silent release was accepted" >&2; exit 1; fi
@@ -47,4 +60,8 @@ sh "$project/deploy/exmanager.sh" rollback
 echo bbbbbbbbbbbbbbbb > "$HOME/newest"
 auto
 [ "$(current)" = releases/aaaaaaaaaaaa ]
+[ ! -L "$unit" ]
+sh "$project/deploy/exmanager.sh" rollback
+[ "$(current)" = releases/bbbbbbbbbbbb ]
+[ -e "$unit" ]
 echo "auto install: ok"
