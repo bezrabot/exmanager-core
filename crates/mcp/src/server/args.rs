@@ -205,14 +205,12 @@ mod tests {
 
     #[test]
     fn reminders_require_a_nonempty_agent_id() {
-        assert!(
-            ReminderArgs {
-                agent: " ".into(),
-                post_to_inbox: false
-            }
-            .agent()
-            .is_err()
-        );
+        assert!(ReminderArgs {
+            agent: " ".into(),
+            post_to_inbox: false
+        }
+        .agent()
+        .is_err());
         assert_eq!(
             ReminderArgs {
                 agent: "invented-one".into(),

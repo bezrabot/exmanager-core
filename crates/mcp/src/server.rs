@@ -7,8 +7,8 @@ use crate::callers::Callers;
 use crate::files::{Files, Opened};
 use crate::oauth::SCOPE;
 use crate::views::{self, Filter};
-use exmanager_core::Millis;
 use exmanager_core::people::PersonId;
+use exmanager_core::Millis;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
@@ -17,7 +17,7 @@ use rmcp::model::{
     PaginatedRequestParams, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{RequestContext, RoleServer};
-use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
+use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler};
 use std::sync::Arc;
 
 mod args;
@@ -72,8 +72,8 @@ impl ExManager {
         &self,
         parts: &http::request::Parts,
         run: impl FnOnce(&mut Opened<'_>, &PersonId) -> Result<serde_json::Value, Refusal>
-        + Send
-        + 'static,
+            + Send
+            + 'static,
     ) -> Result<CallToolResult, ErrorData> {
         let who = caller(parts)?;
         let files = self.files.clone();
@@ -171,7 +171,6 @@ impl ExManager {
             };
             let matters = views::list(book, who, &filter, now)?;
             Ok(serde_json::json!({ "person": who.0, "count": matters.len(), "matters": matters }))
-
         })
         .await
     }

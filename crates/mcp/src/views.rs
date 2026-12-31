@@ -4,10 +4,10 @@
 
 mod wait_cycles;
 
-use crate::book::{Book, Find, Holding, Refusal, find_visible, holding, waiting_finds};
-use exmanager_core::Millis;
-use exmanager_core::matters::{Matter, MatterId, Party, State, Wait, may_see};
+use crate::book::{find_visible, holding, waiting_finds, Book, Find, Holding, Refusal};
+use exmanager_core::matters::{may_see, Matter, MatterId, Party, State, Wait};
 use exmanager_core::people::{GroupId, PersonId};
+use exmanager_core::Millis;
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -187,11 +187,13 @@ pub fn list(
     Ok(visible(book, caller)
         .filter(|m| within.is_none() || m.within == within)
         .filter(|m| filter.all_states || m.state == State::Open)
-        .filter(|m| filter.held.as_ref().is_none_or(|held| match held {
-            // `free` also shows what the caller holds: nobody else holds it.
-            Holding::Mine => holding(m, caller) == Holding::Mine,
-            Holding::Free => !matches!(holding(m, caller), Holding::Theirs(_)),
-        }))
+        .filter(|m| {
+            filter.held.as_ref().is_none_or(|held| match held {
+                // `free` also shows what the caller holds: nobody else holds it.
+                Holding::Mine => holding(m, caller) == Holding::Mine,
+                Holding::Free => !matches!(holding(m, caller), Holding::Theirs(_)),
+            })
+        })
         .map(|m| view(book, caller, m, now))
         .collect())
 }

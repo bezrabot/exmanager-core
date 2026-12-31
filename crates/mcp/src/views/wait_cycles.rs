@@ -2,7 +2,7 @@ use super::visible;
 use crate::book::Book;
 use exmanager_core::matters::{Matter, Wait};
 use exmanager_core::people::PersonId;
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{btree_map::Entry, BTreeMap};
 
 /// Show one actual loop from this matter, without following a hidden link.
 pub(super) fn warning(book: &Book, caller: &PersonId, matter: &Matter) -> Option<String> {

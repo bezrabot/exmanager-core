@@ -5,7 +5,7 @@ use crate::callers::{Callers, OAuth};
 use crate::files::Files;
 use crate::oauth;
 use axum::extract::{Request, State};
-use axum::middleware::{Next, from_fn_with_state};
+use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use exmanager_core::Millis;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
