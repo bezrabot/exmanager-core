@@ -1,0 +1,43 @@
+name: Release
+
+# Every pull request and every commit on main gets a binary named after its
+# commit, so any of them can be installed with deploy/exmanager.sh.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  binary:
+    # glibc 2.35, as old as the servers that run it.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release -p exmanager-mcp
+      - name: Pack
+        id: pack
+        run: |
+          name="exmanager-mcp-${SHA::12}-$(rustc -vV | sed -n 's/^host: //p')"
+          strip target/release/exmanager-mcp
+          tar czf "$name.tar.gz" -C target/release exmanager-mcp
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: ${{ steps.pack.outputs.name }}.tar.gz
+          if-no-files-found: error

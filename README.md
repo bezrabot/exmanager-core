@@ -2,7 +2,7 @@
 
 An assistant that remembers every matter: who promised what to whom, by when, and what is waiting for what. It reads the chats you allow, reminds people in time (people outside your firm too), and hands work to agents.
 
-**State: local prototype.** The Rust workspace contains the core rules, a local Markdown store and a [loopback MCP server with invitation sign-in](docs/sign-in.md). The MCP server still keeps its book in memory.
+**State: local prototype.** The Rust workspace contains the core rules, a local Markdown store and a [loopback MCP server with invitation sign-in](docs/sign-in.md). The MCP server can be installed on a server from GitHub Actions: `deploy/exmanager.sh install` ([how](docs/sign-in.md#on-a-server)).
 
 - People and groups. Whether somebody is an employee or a counterparty follows from their memberships, so nobody is entered twice.
 - Matters of any depth. Whether one is a promise or external follows from who does it and who needs it.

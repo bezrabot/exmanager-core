@@ -1,0 +1,6 @@
+[Unit]
+Description=Daily copy of the ExManager data folder
+
+[Service]
+Type=oneshot
+ExecStart=%h/agents-projects/exmanager-core/deploy/exmanager.sh backup

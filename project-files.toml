@@ -1,0 +1,8 @@
+version = 1
+
+[clean]
+never = ["var/state", "var/backups", "config/local.env"]
+
+[clean.ttl]
+"var/log" = "14d"
+".tmp" = "1d"

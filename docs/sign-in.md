@@ -83,7 +83,7 @@ the old credentials stay unusable. There is no token-file option.
   rate limits at that edge (in particular for public `/register`) and
   do not log query strings, credential headers, or request/response
   bodies. Changing the origin requires a new authorization directory and
-  new invitations. The edge and live Claude/ChatGPT checks are a separate
+  new invitations. Live Claude and ChatGPT checks are a separate
   item.
 
 An access token lasts at most ten minutes, a code ninety seconds, and a
@@ -94,3 +94,29 @@ client secrets. The server doesn't log them. The authorization logic uses
 [`oxide-auth` 0.6.1](https://docs.rs/oxide-auth/0.6.1/oxide_auth/) for
 the grant, PKCE and refresh flows, with ExManager's invitation,
 transactional hash storage, and MCP discovery as adapters.
+
+## On a server
+
+`deploy/exmanager.sh` keeps one ExManager in the project folder of an
+ordinary user, as a user service without root: matters in
+`var/state/exmanager/data`, invitations and tokens in
+`var/state/exmanager/auth`, both `0700`. The binary comes from the
+Release workflow of GitHub Actions, named after its commit; nothing is
+compiled on the server.
+
+```sh
+EXMANAGER_ISSUER=https://NAME deploy/exmanager.sh install   # the first time
+deploy/exmanager.sh install [COMMIT]                        # later
+deploy/exmanager.sh rollback
+deploy/exmanager.sh invite PERSON-ID
+deploy/exmanager.sh revoke PERSON-ID
+deploy/exmanager.sh check [SSH-HOST]
+```
+
+The public origin and the port stay in `config/local.env`, outside Git.
+A timer copies the data folder every day to `var/backups` and keeps the
+last seven days. `check` takes the whole way with an invented person:
+sign-in through the public name, a matter, a restart, revocation; with
+`SSH-HOST` the client runs on that machine. `install` opens the public
+name once with `publish NAME PORT`, whose edge passes every path of that
+one name to the server and leaves the browser's `Origin` as it is.
