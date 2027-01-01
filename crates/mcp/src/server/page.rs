@@ -113,6 +113,7 @@ struct Selection {
     tab: Tab,
     #[serde(default)]
     notice: render::Notice,
+    matter: Option<String>,
 }
 
 async fn index(
@@ -131,22 +132,26 @@ async fn index(
         };
         let preferences = opened.preferences();
         let now = (web.now)();
-        let body = if selection.tab == Tab::Settings {
+        let body = if selection.tab == Tab::Settings && selection.matter.is_none() {
             render::settings(preferences.as_ref().ok())
         } else {
-            let Ok(page) = model::Page::new(&opened.book, &person, now) else {
-                return unavailable();
-            };
-            views::matters(
-                selection.tab,
-                &page,
-                now,
-                preferences.as_ref().map_or(0, |p| p.offset_min),
-                |id| opened.revision(id).ok(),
-            )
+            let page = model::Page::new(&opened.book, &person, now);
+            let offset = preferences.as_ref().map_or(0, |p| p.offset_min);
+            let revision = |id: &str| opened.revision(id).ok();
+            if let Some(id) = &selection.matter {
+                let Some(body) = views::card(selection.tab, &page, id, now, offset, revision)
+                else {
+                    return problem(StatusCode::NOT_FOUND, "Дело не найдено.");
+                };
+                body
+            } else {
+                views::matters(selection.tab, &page, now, offset, revision)
+            }
         };
         let chat_controls = opened.chats();
-        let body = if selection.tab == Tab::Settings {
+        let body = if selection.matter.is_some() {
+            body
+        } else if selection.tab == Tab::Settings {
             body + &chats::manage(chat_controls.as_ref().ok())
         } else {
             // The chat list is not part of the MCP matter feed or any model input.
