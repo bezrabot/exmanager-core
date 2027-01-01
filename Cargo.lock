@@ -767,7 +767,7 @@ dependencies = [
  "chrono",
  "exmanager-core",
  "getrandom 0.4.4",
- "hmac",
+ "hmac 0.12.1",
  "http",
  "matters-in-files",
  "oxide-auth",
