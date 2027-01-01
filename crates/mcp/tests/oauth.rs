@@ -7,6 +7,8 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 #[path = "oauth/browser_session.rs"]
 mod browser_session;
+#[path = "oauth/friends.rs"]
+mod friends;
 #[path = "oauth/new_matter.rs"]
 mod new_matter;
 

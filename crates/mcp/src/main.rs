@@ -106,6 +106,18 @@ async fn main() -> io::Result<()> {
         }
         Command::Revoke(person) => oauth.revoke(&person),
         Command::Serve => {
+            let inviters: Vec<_> = std::env::var("EXMANAGER_FRIEND_INVITERS")
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            let oauth = if inviters.is_empty() {
+                oauth
+            } else {
+                let helper = std::env::var_os("EXMANAGER_FRIEND_VAULT_HELPER")
+                    .ok_or_else(|| io::Error::other("set EXMANAGER_FRIEND_VAULT_HELPER"))?;
+                oauth.with_friend_registration(helper.into(), inviters)?
+            };
             let data = args
                 .data
                 .as_deref()

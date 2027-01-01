@@ -126,6 +126,19 @@ exm invite carol < /dev/null > /dev/null
 refuses invite dan < /dev/null
 [ ! -e "$state/data/private/dan" ] && [ ! -e "$state/vault/dan" ] || fail "dan left something behind"
 
+# --- browser approval opens a new vault without issuing an invitation
+friend=friend-a_b-cdef12345678
+refuses provision-friend
+refuses provision-friend friend-short < "$key_a"
+[ ! -e "$state/vault/friend-short" ] || fail "an invalid friend ID left a vault"
+result=$(exm provision-friend "$friend" < "$key_a")
+[ -z "$result" ] || fail "friend provision printed an invitation"
+[ -f "$state/vault/$friend/gocryptfs.conf" ] || fail "no friend cipher folder"
+mounted "$state/data/private/$friend" || fail "the friend vault is not mounted"
+[ -d "$state/data/private/$friend/matters" ] && [ -d "$state/data/private/$friend/finds" ] \
+    || fail "no folders in the friend vault"
+exm provision-friend "$friend" < "$key_a" > /dev/null
+
 # --- the backup holds the ciphertext and the shared data, never the plain text of an open vault
 printf 'shared note\n' > "$state/data/shared/README.md"
 exm backup

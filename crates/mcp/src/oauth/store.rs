@@ -87,6 +87,7 @@ impl Store {
                  CREATE INDEX IF NOT EXISTS by_expiry ON credentials(expires);
                  CREATE INDEX IF NOT EXISTS by_family ON credentials(family);",
             )?;
+            tx.execute_batch(super::friends::records::SCHEMA)?;
             // Older databases get the new columns; their clients count as granted.
             add_column(tx, "credentials", "spent_at INTEGER NOT NULL DEFAULT 0")?;
             add_column(tx, "credentials", "invited_by TEXT")?;
@@ -291,7 +292,7 @@ impl Store {
     pub fn end(conn: &Connection, person: &str) -> Result<()> {
         Self::retire_firm_invites(conn, person)?;
         conn.execute("DELETE FROM credentials WHERE owner = ?", [person])?;
-        Ok(())
+        super::friends::records::cancel(conn, person)
     }
 
     pub fn owner(conn: &Connection, key: &str, kind: &str, now: i64) -> Result<Option<String>> {
