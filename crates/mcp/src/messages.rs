@@ -32,7 +32,7 @@ pub struct Message {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chat {
     pub id: String,
-    /// Empty until the person decides.
+    /// Initial category for a discovered chat, then the person’s choice.
     pub category: String,
     /// `None` until the person decides; only `Some(true)` lets a message in.
     pub read: Option<bool>,
@@ -46,7 +46,18 @@ pub struct Chat {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chats {
     pub chats: Vec<Chat>,
+    // This is private chat control history, not MCP's undo_last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undo: Option<ChatUndo>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ChatUndo {
+    id: String,
+    previous: Option<Chat>,
+}
+
+pub(crate) const NEW_CATEGORY: &str = "Новые";
 
 /// What a message from a chat may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,12 +142,12 @@ fn finds(person: &PersonId, id: &str, link: &str, promises: &[String], now: Mill
 }
 
 /// A mark in the chat list, or the find itself after an interrupted delivery.
-fn already_taken(book: &Book, chats: &Chats, person: &PersonId, message: &Message) -> bool {
-    chats.taken(&message.chat, &message.link)
+fn already_taken(book: &Book, chats: &Chats, person: &PersonId, chat: &str, link: &str) -> bool {
+    chats.taken(chat, link)
         || book
             .finds
             .iter()
-            .any(|find| find.person == *person && find.source == message.link)
+            .any(|find| find.person == *person && find.source == link)
 }
 
 impl Chats {
@@ -169,10 +180,7 @@ impl Chats {
                 Gate::Undecided { ask: false }
             }
             None => {
-                self.chats.push(Chat {
-                    id: chat.to_owned(),
-                    ..Chat::default()
-                });
+                self.entry(chat).category = NEW_CATEGORY.to_owned();
                 Gate::Undecided { ask: true }
             }
         }
@@ -183,6 +191,11 @@ impl Chats {
         if category.is_empty() {
             return Err(Refusal::Invalid("a chat needs a category".into()));
         }
+        let known = self.chats.iter().find(|known| known.id == chat);
+        if known.is_some_and(|known| known.read == Some(read) && known.category == category) {
+            return Ok(());
+        }
+        self.remember(chat);
         let entry = self.entry(chat);
         entry.read = Some(read);
         entry.category = category.to_owned();
@@ -194,7 +207,53 @@ impl Chats {
 
     /// Take the chat and its marks out of the list; the next message asks again.
     pub fn forget(&mut self, chat: &str) {
-        self.chats.retain(|known| known.id != chat);
+        if self.chats.iter().any(|known| known.id == chat) {
+            self.remember(chat);
+            self.chats.retain(|known| known.id != chat);
+        }
+    }
+
+    fn remember(&mut self, chat: &str) {
+        let previous = self
+            .chats
+            .iter()
+            .find(|known| known.id == chat)
+            .map(|known| {
+                Chat {
+                    pending: vec![], // Undo never restores discarded content.
+                    taken: known.taken.clone(),
+                    id: known.id.clone(),
+                    category: known.category.clone(),
+                    read: known.read,
+                }
+            });
+        self.undo = Some(ChatUndo {
+            id: chat.to_owned(),
+            previous,
+        });
+    }
+
+    pub(crate) fn undo_control(&mut self) {
+        let Some(undo) = self.undo.take() else { return };
+        if let Some(previous) = undo.previous {
+            let entry = self.entry(&undo.id);
+            entry.read = previous.read;
+            entry.category = previous.category;
+            for mark in previous.taken {
+                if !entry.taken.contains(&mark) {
+                    entry.taken.push(mark);
+                }
+            }
+            if entry.read != Some(true) {
+                entry.pending.clear();
+            }
+        } else {
+            self.chats.retain(|known| known.id != undo.id);
+        }
+    }
+
+    pub(crate) fn can_undo_control(&self) -> bool {
+        self.undo.is_some()
     }
 
     pub fn taken(&self, chat: &str, link: &str) -> bool {
@@ -234,7 +293,7 @@ impl Chats {
 }
 
 impl Opened<'_> {
-    fn chats(&self) -> Result<Chats, Refusal> {
+    pub(crate) fn chats(&self) -> Result<Chats, Refusal> {
         read_json(&self.vault()?.join("chats.json"))
             .map(|chats| chats.unwrap_or_default())
             .map_err(|error| Refusal::Invalid(format!("chat list is unavailable: {error}")))
@@ -300,7 +359,7 @@ impl Opened<'_> {
 
     // shortcut: the whole list is rewritten for every message; split it per
     // chat when one person's list grows large.
-    fn keep_chats(&self, chats: &Chats) -> Result<(), Refusal> {
+    pub(crate) fn keep_chats(&self, chats: &Chats) -> Result<(), Refusal> {
         write_json(&self.vault()?.join("chats.json"), chats, true)
             .map_err(|error| Refusal::Invalid(format!("chat list is unavailable: {error}")))
     }
@@ -349,6 +408,21 @@ fn read_gate(
     })
 }
 
+/// Register the one private question, or check an approved source before fetching its body.
+pub fn check(
+    files: &Files,
+    person: &PersonId,
+    chat: &str,
+    link: &str,
+) -> Result<Option<Outcome>, Refusal> {
+    let opened = files.load(person)?;
+    let mut chats = opened.chats()?;
+    if let Some(outcome) = read_gate(&opened, &mut chats, chat)? {
+        return Ok(Some(outcome));
+    }
+    Ok(already_taken(&opened.book, &chats, person, chat, link).then_some(Outcome::Taken))
+}
+
 /// Queue one message from a trusted connection for the next MCP review.
 pub fn defer(files: &Files, person: &PersonId, message: &Message) -> Result<Outcome, Refusal> {
     message_id(message)?;
@@ -377,7 +451,7 @@ fn settled(
     person: &PersonId,
     message: &Message,
 ) -> Result<bool, Refusal> {
-    if !already_taken(&opened.book, chats, person, message) {
+    if !already_taken(&opened.book, chats, person, &message.chat, &message.link) {
         return Ok(false);
     }
     if chats.take(&message.chat, &message.link) {
@@ -486,6 +560,24 @@ mod tests {
     }
 
     #[test]
+    fn undo_control_restores_a_decision_but_not_discarded_content() {
+        let mut chats = Chats::default();
+        let sample = message("invented-chat", LINK);
+        chats.gate(&sample.chat);
+        assert_eq!(chats.chats[0].category, NEW_CATEGORY);
+        assert!(!chats.can_undo_control());
+        chats.decide(&sample.chat, true, "invented").unwrap();
+        assert!(chats.enqueue(&sample));
+        chats.decide(&sample.chat, false, "invented").unwrap();
+        chats.decide(&sample.chat, false, "invented").unwrap();
+        assert!(chats.can_undo_control());
+        chats.undo_control();
+        chats.undo_control();
+        assert_eq!(chats.reads(&sample.chat), Some(true));
+        assert!(chats.pending().next().is_none());
+    }
+
+    #[test]
     fn deciding_needs_a_category_and_forgetting_asks_again() {
         let mut chats = Chats::default();
         assert!(chats.decide("invented-chat", true, "  ").is_err());
@@ -589,23 +681,14 @@ mod tests {
             &book,
             &chats,
             &person,
-            &message("invented-chat", LINK)
+            "invented-chat",
+            LINK,
         ));
         crate::book::apply(
             &mut book,
             &finds(&person, &id, LINK, &["invented promise".to_owned()], 42),
         );
-        assert!(already_taken(
-            &book,
-            &chats,
-            &person,
-            &message("invented-chat", LINK)
-        ));
-        assert!(!already_taken(
-            &book,
-            &chats,
-            &other,
-            &message("invented-chat", LINK)
-        ));
+        assert!(already_taken(&book, &chats, &person, "invented-chat", LINK,));
+        assert!(!already_taken(&book, &chats, &other, "invented-chat", LINK,));
     }
 }

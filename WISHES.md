@@ -22,11 +22,13 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 17. 31 December 2026: Run the inner loop and deliver the morning message through the owner's existing UserIO Telegram connection; install and roll back its user units with the ExManager deploy script.
 
-18. 31 December 2026: After the first invitation, let people sign in to the web page and authorize additional MCP clients with a passkey (such as Touch ID), or with an optional password, without asking for another link. Keep invitations for first entry and recovery, limit password attempts, and remove both credentials on revocation.
+18. 31 December 2026: Use the modern MCP protocol for subscriptions and matter events, long-running work, and asking the person from a tool when the client supports it. Keep all existing tools for older clients.
 
-19. 31 December 2026: Use the modern MCP protocol for subscriptions and matter events, long-running work, and asking the person from a tool when the client supports it. Keep all existing tools for older clients.
+19. 31 December 2026: People who write to the UserIO secretary from their own Telegram accounts can open a private ExManager matter and get a reply in the same chat, even if they have no AI app. Use the authenticated sender and the installed server's private directory to identify the person; do not create a matter or reply for an unknown account.
 
-20. 31 December 2026: People who write to the UserIO secretary from their own Telegram accounts can open a private ExManager matter and get a reply in the same chat, even if they have no AI app. Use the authenticated sender and the installed server's private directory to identify the person; do not create a matter or reply for an unknown account.
+20. 30 December 2026: Connect UserIO calls, starting with Telemost, to private finds that wait for the person’s yes. Tell everyone before recording, and transcribe the recording only on the configured server.
+
+21. 31 December 2026: After the first invitation, let people sign in to the web page and authorize additional MCP clients with a passkey (such as Touch ID), or with an optional password, without asking for another link. Keep invitations for first entry and recovery, limit password attempts, and remove both credentials on revocation.
 
 ## Proposals of agents
 

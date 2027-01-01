@@ -40,10 +40,15 @@ jobs:
           name="exmanager-mcp-${SHA::12}-$(rustc -vV | sed -n 's/^host: //p')"
           strip target/release/exmanager-mcp
           cp deploy/inner-loop.py deploy/model_gateway.py deploy/morning_delivery.py deploy/secretary.py \
-            deploy/exmanager-core-inner-loop@.* deploy/exmanager-core-secretary@.* target/release/
+            deploy/chats_from_userio.py deploy/calls_from_userio.py deploy/userio_reader.py \
+            deploy/counterparty_reminders.py \
+            deploy/exmanager-core-inner-loop@.* deploy/exmanager-core-secretary@.* \
+            deploy/exmanager-core-calls@.* target/release/
           tar czf "$name.tar.gz" -C target/release exmanager-mcp inner-loop.py model_gateway.py morning_delivery.py secretary.py \
+            chats_from_userio.py calls_from_userio.py userio_reader.py counterparty_reminders.py \
             exmanager-core-inner-loop@.service exmanager-core-inner-loop@.timer \
-            exmanager-core-secretary@.service exmanager-core-secretary@.timer
+            exmanager-core-secretary@.service exmanager-core-secretary@.timer \
+            exmanager-core-calls@.service exmanager-core-calls@.timer
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:

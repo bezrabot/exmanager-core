@@ -1,13 +1,16 @@
 //! A first-party browser session. Its credential kind is never accepted by MCP.
 
-use super::{OAuth, browser, now, secret, store::Store, store_result, valid_secret};
+use super::{
+    OAuth, browser, now, secret,
+    store::{Store, WEB_KIND},
+    store_result, valid_secret,
+};
 use exmanager_core::people::PersonId;
 use http::{HeaderMap, HeaderValue, header};
 use rusqlite::Connection;
 use std::io;
 
 const LIFETIME: i64 = 30 * 24 * 60 * 60;
-const KIND: &str = "web";
 
 fn name(secure: bool) -> &'static str {
     if secure {
@@ -65,7 +68,7 @@ impl OAuth {
         let token = secret()?;
         let now = now();
         store_result(self.0.store.write(now, |tx| {
-            let Some(person) = Store::consume_invitation(tx, invite, now)? else {
+            let Some((person, _)) = Store::consume_invitation(tx, invite, now, true)? else {
                 return Ok(None);
             };
             self.start_web(tx, headers, &token, &person, now).map(Some)
@@ -99,7 +102,7 @@ impl OAuth {
         now: i64,
     ) -> rusqlite::Result<Option<String>> {
         match self.web_key(headers) {
-            Some(key) => Store::owner(conn, key, KIND, now),
+            Some(key) => Store::owner(conn, key, WEB_KIND, now),
             None => Ok(None),
         }
     }

@@ -141,7 +141,7 @@ pub(super) async fn stage(
         .0
         .store
         .connection()
-        .and_then(|conn| Store::owner(&conn, &form.invitation, "invite", now()));
+        .and_then(|conn| Store::invitation_owner(&conn, &form.invitation, now()));
     match found {
         Ok(Some(_)) => {
             let Some(cookie) = cookie(&oauth, &form.invitation, false) else {

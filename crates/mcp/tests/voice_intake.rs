@@ -186,7 +186,7 @@ async fn voice_intake_retries_across_restarts_without_duplicates_or_leaks() {
         .enumerate()
     {
         let output = run_voice(root, &base, true).await;
-        assert!(!output.status.success());
+        assert_eq!(output.status.code(), Some(2));
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(expected_error),
             "{output:?}"

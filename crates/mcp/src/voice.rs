@@ -1,12 +1,23 @@
 //! Keep an original in its owner's vault before sending it for transcription.
 
 use crate::book::{Book, Edit, Find, FindChange, Refusal};
+pub use crate::files::recordings::Upload;
 use crate::files::{Files, recordings::read_recording};
 use exmanager_core::{Millis, people::PersonId};
 use sha2::{Digest, Sha256};
-use std::path::Path;
 use url::Url;
-use voice_messages::{Settings, transcribe};
+use voice_messages::{Settings, TranscriptionError, transcribe};
+
+pub enum Destination<'a> {
+    Find { chat: Option<&'a str> },
+    Transcript,
+}
+
+pub enum Intake {
+    Done,
+    Transcript(String),
+    OriginalKept(TranscriptionError),
+}
 
 fn source_id(source: &str) -> Result<String, Refusal> {
     let valid = !source.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\')
@@ -62,24 +73,50 @@ pub async fn intake(
     files: &Files,
     person: &PersonId,
     source: &str,
-    upload: Option<&Path>,
+    destination: Destination<'_>,
+    upload: Option<Upload<'_>>,
     settings: &Settings,
-) -> Result<(), Refusal> {
+) -> Result<Intake, Refusal> {
     let id = source_id(source)?;
+    let chat = match destination {
+        Destination::Find { chat } => chat,
+        Destination::Transcript => None,
+    };
     let audio = {
         let opened = files.load(person)?;
-        let path = opened.keep_recording(&id, source, upload, settings.largest_file)?;
-        if has_source(&opened.book, person, source) {
-            return Ok(());
+        if let Some(chat) = chat {
+            let chats = opened.chats()?;
+            if chats.reads(chat) != Some(true) || chats.taken(chat, source) {
+                return Ok(Intake::Done);
+            }
         }
+        if matches!(destination, Destination::Find { .. })
+            && has_source(&opened.book, person, source)
+        {
+            return Ok(Intake::Done);
+        }
+        let path = opened.keep_recording(&id, source, upload, settings.largest_file)?;
         read_recording(&path, settings.largest_file)?
     };
     // Never hold the book lock while waiting for an external service. The
     // client reports empty responses as errors, so they cannot reach the book.
-    let text = transcribe(settings, &audio, "recording.ogg", None)
-        .await
-        .map_err(|error| Refusal::Invalid(format!("Original kept for retry. {error}")))?;
+    let text = match transcribe(settings, &audio, "recording.ogg", None).await {
+        Ok(text) => text,
+        Err(error) => return Ok(Intake::OriginalKept(error)),
+    };
+    if matches!(destination, Destination::Transcript) {
+        return Ok(Intake::Transcript(text));
+    }
     let mut opened = files.load(person)?;
+    let chats = if let Some(chat) = chat {
+        let chats = opened.chats()?;
+        if chats.reads(chat) != Some(true) || chats.taken(chat, source) {
+            return Ok(Intake::Done);
+        }
+        Some((chat, chats))
+    } else {
+        None
+    };
     // A concurrent retry may have finished while we were transcribing.
     let edit = transcribed(
         &opened.book,
@@ -89,7 +126,12 @@ pub async fn intake(
         text,
         chrono::Utc::now().timestamp_millis(),
     );
-    opened.write(&edit)
+    opened.write(&edit)?;
+    if let Some((chat, mut chats)) = chats {
+        chats.take(chat, source);
+        opened.keep_chats(&chats)?;
+    }
+    Ok(Intake::Done)
 }
 
 #[cfg(test)]

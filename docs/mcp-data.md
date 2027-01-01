@@ -155,11 +155,12 @@ A trusted local importer can deliver an OGG/Opus message for an already
 provisioned person without exposing an upload route. The importer must
 resolve the person ID from its authenticated account mapping, not from
 the message, and must have permission to send that person's recording
-to the configured transcription service. A later Telegram connection
-can hand off the downloaded bytes and a stable, credential-free message
-link using this same command. Do not let remote users invoke it on the
-server. Stage any temporary download in the person's vault, not in
-`shared/`.
+to the configured transcription service. The [UserIO secretary](inner-loop.md#userio-secretary)
+uses this command with the downloaded bytes and a stable, credential-free
+message link. Do not let remote users invoke it on the server. Pass
+\`--recording -\` to pipe the original over standard input without staging
+a file. Stage any temporary download in the person's vault, not in
+\`shared/\`.
 
 ```sh
 exmanager-mcp voice-intake INVENTED-ID --data /path/to/data \
@@ -183,13 +184,20 @@ If the command was interrupted before publishing, run it again with
 `--recording`; it replaces any unfinished staging directory for that
 source. After publication you can retry without `--recording` even
 after a restart; a redelivery never replaces the stored audio. A failed
-or blank transcription exits with an error and keeps the original; no
-find or matter is created. Successful transcription creates one private
-find; only the person's yes through `finds` makes a matter. A repeated
+or blank transcription exits with status 2 and keeps the original; no
+find or matter is created. By default, successful transcription creates
+one private find; only the person's yes through `finds` makes a matter. A repeated
 delivery of a source that already has a find is a no-op, even if the
 person has answered it. Concurrent deliveries may both call the
 transcription service, but they cannot publish two finds for one source
 in a vault.
+
+For a direct request to the secretary, use \`--transcript-only\` instead.
+It keeps the original in the same way, but returns only the UTF-8
+transcript on standard output and creates no find. Keep this output
+private; the secretary captures it through a pipe, not in the journal.
+This option cannot be combined with \`--chat\`, which is for approved chat
+imports that feed the finds list.
 
 To take back the find, use the owner's usual `undo_last` (after newer
 changes have been undone). This retains the original for retry. To also
@@ -239,3 +247,146 @@ or RFC 3339 timestamp can set the matter's due date automatically.
 A relative or otherwise ambiguous deadline stays as spoken in the find,
 with a warning to set the calendar date separately. Undo uses `undo_last`;
 undoing the original import removes its finds and permits reimport.
+
+## Импорт записанных звонков UserIO
+
+Коннектор Телемоста после окончания встречи передаёт готовую расшифровку в
+`meeting-intake`. Он не подключается к встречам, не пишет участникам, не
+скачивает и не отправляет аудио. Находки видит только владелец, и они
+не становятся делами без его «да».
+
+1. Перед запуском записи настройте **экземпляр UserIO, который расшифровывает
+   Телемост**: задайте явно `USERIO_STT_BACKEND=http` и `USERIO_STT_URL`
+   с адресом разрешённого сервера `/v1/audio/transcriptions`. Проверьте
+   рабочую конфигурацию службы и сетевые ограничения: аудио должно уходить
+   только на этот сервер. Не полагайтесь на адрес UserIO по умолчанию.
+   UserIO может начать расшифровку прямо во время звонка. Если маршрут не
+   проверен, не запускайте запись для импорта.
+2. Организатор **до начала записи** сообщает всем, что встреча записывается,
+   где будет расшифрована запись и как будет обработан текст, и получает
+   согласие всех участников. Не записывайте новых участников без их
+   согласия. Видимое имя бота-записывателя не заменяет уведомление.
+   Владелец запускает запись в UserIO и берёт внутренний UUID записи из
+   ссылки `/telemost?id=…`; это не идентификатор комнаты Яндекса.
+3. В открытом личном хранилище создайте `private/INVENTED-ID/calls-userio.json`
+   с правами `0600`. Укажите личный токен UserIO на чтение своих записей,
+   внутренний ID того же владельца в UserIO и разрешённый сервер анализа
+   текста. Признак `userio_stt_verified` — подтверждение оператора, а не
+   проверка удалённой конфигурации самим ExManager. Ставьте его только если
+   маршрут проверен для всей записи, а `participants_consented` — только
+   для записи, на которую получено согласие.
+
+```json
+{
+  "person": "INVENTED-ID",
+  "userio_owner": "INVENTED-USERIO-ID",
+  "endpoint": "https://userio.invalid",
+  "token_file": "/path/to/personal-userio-token",
+  "userio_stt_verified": true,
+  "model_base": "https://private-model.invalid/v1",
+  "model": "MODEL",
+  "meetings": {
+    "11111111-2222-5333-8444-555555555555": {"participants_consented": true}
+  }
+}
+```
+
+При необходимости добавьте `model_key_file` с путём к ключу модели. На
+сервер анализа попадает только текст. Полная запись и расшифровка
+остаются под контролем доступа UserIO; для передачи в `meeting-intake`
+текст кратковременно хранится в закрытом временном файле в личном
+хранилище. После принудительной остановки процесса оставшийся файл
+`.userio-transcript-*` можно удалить, пока импорт не запущен.
+
+При установке этот таймер запускается для открытых хранилищ с настройками.
+Если настройки появились после установки или хранилище было закрыто,
+включите `systemctl --user enable --now exmanager-core-calls@INVENTED-ID.timer`.
+Один проход вручную:
+
+```sh
+python3 /path/to/bin/current/calls_from_userio.py INVENTED-ID --data /path/to/data
+```
+
+Проверьте находки через MCP \`finds\` от имени владельца. Чтобы прекратить
+импорт, выключите таймер и удалите разрешение на соответствующую запись
+из настроек. Ошибки оставляют запись в UserIO для повторного прохода.
+Для отмены находок используйте \`undo_last\`. Чтобы разрешить повторный импорт,
+после отмены уберите соответствующую отметку \`.calls-userio-done-*\` в личную
+резервную копию (имя содержит SHA-256 от JSON-пары ссылки и ID владельца
+UserIO); вернуть её можно обратным переносом. Уже существующие находки с
+той же ссылкой не дублируются.
+
+Автоматический путь пока поддерживает только Телемост. Для других
+каналов используйте существующий доверенный экспорт готового текста в
+\`meeting-intake\`, если можно подтвердить тот же маршрут расшифровки и согласие
+участников. Импорт не обращается к истории чатов за обходной расшифровкой.
+
+## Чтение новых сообщений из UserIO
+
+Коннектор запускается отдельной командой рядом с сервером и работает только
+от имени одного человека. В открытом личном хранилище
+`private/INVENTED-ID` создайте файл \`chats-userio.json\` с правами \`0600\`:
+
+\`\`\`json
+{
+  "person": "INVENTED-ID",
+  "endpoint": "https://userio.invalid",
+  "token_file": "/path/to/personal-userio-token",
+  "model_base": "https://model.invalid/v1",
+  "model": "MODEL",
+  "model_key_file": "/path/to/model-key",
+  "transcription": {
+    "base": "https://transcription.invalid/v1",
+    "model": "VOICE-MODEL",
+    "key_file": "/path/to/transcription-key"
+  }
+}
+\`\`\`
+
+Укажите токен именно этого человека, с правом чтения его событий и получения
+разрешённых сообщений и вложений. Не используйте чужой или общий токен.
+Команду можно запускать по расписанию от процесса, которому доверено личное
+хранилище. Она обрабатывает одну страницу событий за запуск:
+
+\`\`\`sh
+python3 /path/to/bin/current/chats_from_userio.py INVENTED-ID --data /path/to/data
+\`\`\`
+
+В первом запуске коннектор запоминает текущую позицию, не читая историю.
+Последующие запуски читают только новые события. Для незнакомого чата
+ExManager сразу создаёт одну запись в категории «Новые» и показывает один
+вопрос на личной странице с делами. Пока вы не ответили, повторные события
+и перезапуск не создают новых вопросов. При желании измените категорию и
+нажмите «Да» или «Нет». Ответ сохраняется сразу, без участия модели.
+Прежде чем разрешать чтение, получите согласие участников чата.
+
+До согласия коннектор не запрашивает текст или вложения. Пропущенные
+сообщения не обрабатываются задним числом. В настройках страницы, в разделе
+«Чаты», можно добавить чат, изменить решение или убрать чат по идентификатору.
+После удаления новое сообщение снова вызовет вопрос. Там же можно отменить
+последнее изменение списка; уже отброшенные сообщения не восстанавливаются.
+Чтобы прекратить чтение без повторных вопросов, нажмите «Запретить чтение»,
+а не «Убрать из списка». Команда сервера \`exmanager-mcp chats\` работает с тем
+же списком. Коннектор не пишет в чаты и не помечает сообщения прочитанными.
+
+Для первого входа на личную страницу нужно приглашение администратора.
+Если вы использовали его для MCP, страница уже открыта для вас в том же
+браузере. Для повторного входа можно настроить ключ доступа или пароль.
+Ссылка для подключения ещё одного MCP-приложения не даёт доступа к странице
+и не позволяет ответить вместо владельца. После обновления войдите заново
+с новым приглашением, если прежний веб-сеанс перестал действовать.
+Действующие токены MCP продолжают работать.
+
+Нужна версия UserIO с опросом \`events/poll\` для \`message.received\`
+([UserIO #226](https://github.com/megamen32/universal-userio/pull/226)).
+Старые методы опроса возвращают текст сразу, поэтому коннектор не использует
+их даже при недоступности нового метода. Если вызов не удался, повторите
+запуск с тем же курсором. В журнал выводятся только общие счётчики и
+указание повторить запуск, а записи и ссылки остаются в личном хранилище.
+
+Чтобы отключить коннектор, остановите его запуск по расписанию. Чтобы
+начать с текущей позиции, уберите файл \`chats-userio-cursor.json\` в
+закрытую резервную копию. Его можно вернуть, чтобы повторить опрос с
+прежней позиции: уже принятые сообщения повторно не попадут в находки.
+При смене подключения UserIO не переносите курсор от старого подключения.
+Чтобы отменить принятую находку, используйте обычный \`undo_last\`.
