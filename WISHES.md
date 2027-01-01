@@ -30,6 +30,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 21. 30 December 2026: Show overdue counterparty letters with the recipient and exact text in the watcher's own secretary chat. Send a letter only once, after the watcher explicitly says yes to that exact draft from their phone.
 
+22. 30 December 2026: Send reminders with buttons from a separate UserIO Telegram account via an inline helper bot. Try it first with invented matters in an isolated chat; one tap must change the matter only once.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.

@@ -88,7 +88,7 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 3. The encrypted folder with search inside, tried with two invented people.
 4. The MCP server with sign-in: two people, nobody sees the other's private matters.
 5. Chats from UserIO and the finding of promises. Consent of the people in a chat comes first.
-6. Reminders and the morning message, the Telegram account with buttons (tested in a test chat).
+6. Private reminders and the morning message. [Reminder buttons](inner-loop.md#telegram-reminder-buttons) use the separate UserIO account and its inline helper, initially in an isolated test chat only.
 7. *Built*: one [page for the signed-in person](sign-in.md#страница-дел), with ready work, the visible project tree, waiting, and private reminder settings. Closing and undo use the same commands and vault as MCP.
 
 ## Передача дела агентам

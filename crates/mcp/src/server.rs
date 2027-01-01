@@ -267,7 +267,12 @@ impl ExManager {
         let now = (self.now)();
         self.with_book(&parts, move |opened, who| {
             let expected = args.if_revision.clone();
-            let edit = opened.change_matter(&id, expected.as_deref(), change(args)?)?;
+            let tap = args.reminder_tap.clone();
+            let change = change(args)?;
+            let edit = match tap {
+                Some(tap) => opened.close_from_reminder(&id, expected.as_deref(), change, &tap)?,
+                None => opened.change_matter(&id, expected.as_deref(), change)?,
+            };
             Ok(write_answer(opened, who, edit, now))
         })
         .await
