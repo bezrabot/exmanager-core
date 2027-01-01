@@ -78,13 +78,16 @@ loop_stop() {
     systemctl --user stop 'exmanager-core-inner-loop@*.service'
     systemctl --user stop 'exmanager-core-secretary@*.timer'
     systemctl --user stop 'exmanager-core-secretary@*.service'
+    systemctl --user stop 'exmanager-core-calls@*.timer'
+    systemctl --user stop 'exmanager-core-calls@*.service'
 }
 
 loop_units() {
     user_units=$HOME/.config/systemd/user
     stage=$PROJECT/bin/current
     for template in exmanager-core-inner-loop@.service exmanager-core-inner-loop@.timer \
-        exmanager-core-secretary@.service exmanager-core-secretary@.timer; do
+        exmanager-core-secretary@.service exmanager-core-secretary@.timer \
+        exmanager-core-calls@.service exmanager-core-calls@.timer; do
         installed=$user_units/$template
         target=$(readlink "$installed" || true)
         case "$target" in
@@ -96,7 +99,8 @@ loop_units() {
         # not to the stable template name. Recreate only our own such links.
         for dir in "$user_units" "$user_units/timers.target.wants"; do
             for instance_link in "$dir"/exmanager-core-inner-loop@*."${template##*.}" \
-                "$dir"/exmanager-core-secretary@*."${template##*.}"; do
+                "$dir"/exmanager-core-secretary@*."${template##*.}" \
+                "$dir"/exmanager-core-calls@*."${template##*.}"; do
                 [ -L "$instance_link" ] && [ "$instance_link" != "$installed" ] || continue
                 case "$(readlink "$instance_link")" in
                     "$stage/$template"|"$PROJECT/deploy/$template"|"$PROJECT/bin/releases/"*/"$template")
@@ -126,6 +130,12 @@ loop_start() {
     for home in "${AUTH%/*}"/inner-loop/*; do
         [ -f "$home/enabled" ] && [ -f "$home/fast-agent.yaml" ] && [ -f "$home/secretary.json" ] || continue
         instance=$(systemd-escape --template=exmanager-core-secretary@.timer "${home##*/}")
+        systemctl --user enable --now "$instance" || return 1
+    done
+    [ -f "$PROJECT/bin/current/exmanager-core-calls@.timer" ] || return 0
+    for vault in "$STATE/data/private/"*; do
+        [ -f "$vault/calls-userio.json" ] || continue
+        instance=$(systemd-escape --template=exmanager-core-calls@.timer "${vault##*/}")
         systemctl --user enable --now "$instance" || return 1
     done
 }
