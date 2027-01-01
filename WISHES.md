@@ -38,6 +38,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 25. 30 December 2026: Add a firm page for an administrator, manager and employee: people, groups, roles, a personal invitation link, and the team's visible matters with who does what. Keep private matters closed to everyone except their owners. Prove the visibility rules and onboarding on an invented firm of 20 people and 30 projects.
 
+26. 30 December 2026: Give every employee their own assistant. Connect tools and machines through BezHands MCP and messengers through UserIO. One firm administrator assigns connections and machines per employee; employees can also add their own MCP connections without giving the administrator use of their credentials. Add missing events at the source.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.
