@@ -178,13 +178,8 @@ pub(super) fn invalid_session() -> Response {
     )).into_response()
 }
 
-pub(super) fn consent(
-    name: &str,
-    redirect: &str,
-    query: &HashMap<String, String>,
-    person: Option<&str>,
-) -> Response {
-    let inputs: String = query
+pub(super) fn form_inputs(query: &HashMap<String, String>) -> String {
+    query
         .iter()
         .map(|(key, value)| {
             format!(
@@ -193,7 +188,18 @@ pub(super) fn consent(
                 escape(value),
             )
         })
-        .collect();
+        .collect()
+}
+
+pub(super) fn consent(
+    oauth: &OAuth,
+    name: &str,
+    redirect: &str,
+    query: &HashMap<String, String>,
+    person: Option<&str>,
+) -> Response {
+    let inputs = form_inputs(query);
+    let registration = super::friends::button(oauth, person.is_some(), &inputs);
     let Ok(destination) = url::Url::parse(redirect) else {
         return failure("invalid_request");
     };
@@ -206,7 +212,7 @@ pub(super) fn consent(
     let session = match person {
         Some(person) => format!(
             r#"<form method="post" action="/authorize">{inputs}
-            <p>Вы вошли как <bdi>{person}</bdi>.</p>
+            <p>Вы вошли как <bdi>{person}</bdi>. <a href="/account" target="_blank" rel="noopener">Настроить ключ доступа для следующих входов</a>.</p>
             <button type="submit" name="use_session" value="{person}">Разрешить доступ приложению</button>
             </form>"#,
             person = escape(person)
@@ -218,6 +224,7 @@ pub(super) fn consent(
             <p lang="ru">Продолжайте, только если вы сами начали подключение. Приложение ниже сможет работать с вашими делами в ExManager.</p>
             <p><b>{}</b><br><bdi>{}</bdi></p>
             {session}
+            {registration}
             <form method="post" action="/authorize" autocomplete="off">
             {inputs}
             <label for="invitation">Invitation link / Ссылка-приглашение</label>

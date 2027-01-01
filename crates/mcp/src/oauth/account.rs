@@ -50,8 +50,8 @@ pub(super) async fn settings(State(oauth): State<OAuth>, headers: HeaderMap) -> 
             </form>
             <button type="button" id="remove-password">Удалить пароль</button>
             <p role="status" id="account-status"></p><p><a href="/">Вернуться к делам</a></p>
-            <script src="/account.js" defer></script>"#,
-            escape(&person.0), escape(&person.0)
+            {}<script src="/account.js" defer></script>"#,
+            escape(&person.0), escape(&person.0), super::friends::approval_link(&oauth, &person.0)
         )).into_response(),
         Ok(None) => Redirect::to("/").into_response(),
         Err(_) => unavailable(),

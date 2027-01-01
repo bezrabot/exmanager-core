@@ -34,6 +34,10 @@ pub(crate) fn routes(oauth: OAuth) -> Router {
         .route("/token", post(token))
         .route("/signin", get(browser::invite_page).post(browser::stage))
         .route("/signin.js", get(browser::script))
+        .route(
+            "/friend/approve",
+            get(super::friends::approval_page).post(super::friends::approve),
+        )
         .route("/account", get(super::account::settings))
         .route("/account.js", get(super::account::script))
         .route("/account/{*operation}", post(super::account::submit))
@@ -159,6 +163,7 @@ async fn authorize(oauth: OAuth, fields: Fields, headers: &HeaderMap, submit: bo
     let Some(mut query) = params(fields) else {
         return failure("invalid_request");
     };
+    let space = query.remove("space");
     let pasted = query.remove("invitation");
     let use_session = query.remove("use_session");
     let Some(id) = query.get("client_id").cloned() else {
@@ -220,6 +225,24 @@ async fn authorize(oauth: OAuth, fields: Fields, headers: &HeaderMap, submit: bo
         ..Default::default()
     };
     let current = now();
+    if submit && let Some(action) = space {
+        let Ok(conn) = oauth.0.store.connection() else {
+            return unavailable();
+        };
+        let ledger = Ledger {
+            conn: &conn,
+            now: current,
+            redirect: Some(&redirect),
+        };
+        let fields = request.query.clone();
+        return match authorization(&registrar, ledger, request, None) {
+            Ok(response) if response.status == Status::Ok => {
+                super::friends::handle(&oauth, headers, &action, &fields)
+            }
+            Ok(response) => oxide_response(response, &oauth.0.issuer),
+            Err(_) => unavailable(),
+        };
+    }
     if submit {
         let key = if use_session.is_none() {
             browser::invitation_key(&oauth, pasted.as_deref(), headers)
@@ -290,7 +313,13 @@ async fn authorize(oauth: OAuth, fields: Fields, headers: &HeaderMap, submit: bo
         let Ok(person) = oauth.web_owner(&conn, headers, current) else {
             return unavailable();
         };
-        let page = browser::consent(&client.name, &redirect, &request.query, person.as_deref());
+        let page = browser::consent(
+            &oauth,
+            &client.name,
+            &redirect,
+            &request.query,
+            person.as_deref(),
+        );
         match authorization(&registrar, ledger, request, None) {
             Ok(response) if response.status == Status::Ok => page,
             Ok(response) => oxide_response(response, &oauth.0.issuer),

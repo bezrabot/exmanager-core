@@ -337,6 +337,39 @@ vault_create() {  # PERSON: a new encrypted vault; its key is in RAM already
     vault_start "$1" || die "the new vault of $1 did not open"
 }
 
+# The browser has reserved this random ID before invoking the helper. The same
+# code can finish an interrupted mount; never issue a CLI invitation here.
+provision_friend() (
+    person=$1
+    case "$person" in
+        friend-*) code=\${person#friend-} ;;
+        *) die "invalid friend vault ID" ;;
+    esac
+    case "$code" in *[!A-Za-z0-9_-]*) die "invalid friend vault ID" ;; esac
+    [ "\${#code}" -eq 16 ] || die "invalid friend vault ID"
+    install -d -m 700 "$STATE" "$VAULTS"
+    exec 9>"$STATE/.provision-friend.lock"
+    flock -n 9 || die "another friend vault is being prepared; try again"
+    if [ -f "$VAULTS/$person/gocryptfs.conf" ]; then
+        vault_open "$person" provision-friend 9>&-
+        mount=$STATE/data/private/$person
+        install -d -m 700 "$mount/matters" "$mount/finds"
+        return
+    fi
+    [ ! -e "$VAULTS/$person" ] && [ ! -e "$STATE/data/private/$person" ] \
+        || die "friend vault ID already in use"
+    vault_tool
+    vault_key "$person" provision-friend
+    stage=$STATE/.friend-vault-$person
+    rm -rf "$stage"
+    trap 'rm -rf "$stage"; rm -rf "$KEYS/$person"' EXIT
+    install -d -m 700 "$stage"
+    "$GFS" -q -init -passfile "$KEYS/$person/key" "$stage" > /dev/null 2>&1
+    mv -T "$stage" "$VAULTS/$person"
+    vault_start "$person" 9>&-
+    trap - EXIT
+)
+
 vault_open() {  # PERSON COMMAND: the vault is open when this returns
     mount=$STATE/data/private/$1
     [ -d "$VAULTS/$1" ] || die "$1 has no encrypted vault"
@@ -482,6 +515,7 @@ case "${1:-}" in
     auto) auto_cmd ;;
     backup) backup_cmd ;;
     invite) [ -n "${2:-}" ] || die "give the person ID"; invite_cmd "$2" ;;
+    provision-friend) provision_friend "\${2:-}" ;;
     open) [ -n "${2:-}" ] || die "give the person ID"; open_cmd "$2" ;;
     close) [ -n "${2:-}" ] || die "give the person ID"; close_cmd "$2" ;;
     encrypt) [ -n "${2:-}" ] || die "give the person ID"; encrypt_cmd "$2" ;;

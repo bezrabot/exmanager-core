@@ -2,6 +2,7 @@
 pub(crate) mod account;
 mod browser;
 mod clients;
+mod friends;
 pub(crate) mod http;
 mod store;
 pub(crate) mod web;
@@ -35,6 +36,7 @@ struct Settings {
     challenge: HeaderValue,
     cimd: Vec<String>,
     http: reqwest::Client,
+    friends: Option<friends::Settings>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -86,6 +88,7 @@ impl OAuth {
             challenge,
             cimd: cimd.to_vec(),
             http,
+            friends: None,
         })))
     }
 

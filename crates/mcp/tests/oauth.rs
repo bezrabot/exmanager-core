@@ -637,3 +637,6 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
     stop.cancel();
     server.await.unwrap().unwrap();
 }
+
+#[path = "oauth/friends.rs"]
+mod friends;
