@@ -53,6 +53,7 @@ impl OAuth {
         &self,
         invitation: &str,
         headers: &HeaderMap,
+        approved: impl FnOnce(&str, &str) -> bool,
     ) -> io::Result<Option<HeaderValue>> {
         let input = invitation.trim();
         let Some(invite) = browser::pasted_key(&format!("{}/signin#", self.issuer()), input)
@@ -65,8 +66,12 @@ impl OAuth {
         let token = secret()?;
         let now = now();
         store_result(self.0.store.write(now, |tx| {
-            let Some(person) = Store::consume_invitation(tx, invite, now, true)? else {
-                return Ok(None);
+            let person = match Store::consume_invitation(tx, invite, now, true)? {
+                Some(person) => person,
+                None => match Store::enroll_firm(tx, invite, now, approved)? {
+                    Some(person) => person,
+                    None => return Ok(None),
+                },
             };
             Store::issue_web(tx, &token, &person, now + LIFETIME)?;
             if let Some(previous) = previous {
@@ -74,6 +79,33 @@ impl OAuth {
             }
             Ok(Some(cookie(secure, Some(&token))))
         }))
+    }
+
+    pub(crate) fn firm_candidates(&self, mut people: Vec<PersonId>) -> io::Result<Vec<PersonId>> {
+        let conn = store_result(self.0.store.connection())?;
+        people.retain(|person| Store::firm_eligible(&conn, &person.0).unwrap_or(false));
+        Ok(people)
+    }
+
+    pub(crate) fn web_invite_firm(
+        &self,
+        person: &PersonId,
+        issuer: &PersonId,
+    ) -> io::Result<Option<(String, String)>> {
+        let key = secret()?;
+        let current = now();
+        let issued = store_result(self.0.store.write(current, |tx| {
+            Store::invite_firm(tx, &key, &person.0, &issuer.0, current + 3600)
+        }))?;
+        Ok(issued.then(|| (format!("{}/signin#{key}", self.issuer()), key)))
+    }
+
+    pub(crate) fn web_cancel_firm_invite(&self, person: &PersonId, key: &str) -> io::Result<()> {
+        store_result(
+            self.0
+                .store
+                .write(now(), |tx| Store::cancel_firm_invite(tx, &person.0, key)),
+        )
     }
 
     pub(crate) fn web_person(&self, headers: &HeaderMap) -> io::Result<Option<PersonId>> {

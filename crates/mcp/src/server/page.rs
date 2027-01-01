@@ -2,6 +2,7 @@
 
 mod chats;
 mod create;
+mod firm;
 mod model;
 mod render;
 mod views;
@@ -39,6 +40,7 @@ pub(super) fn routes(files: Files, oauth: OAuth, now: fn() -> Millis) -> Router 
         .route("/page/undo", post(undo))
         .route("/page/settings", post(settings))
         .route("/page/chats", post(chats::edit))
+        .route("/page/firm/invite", post(firm::invite))
         .layer(DefaultBodyLimit::max(16_384))
         .layer(axum::middleware::from_fn_with_state(web.clone(), boundary))
         .with_state(web)
@@ -136,6 +138,9 @@ async fn index(
         let now = (web.now)();
         let body = if selection.tab == Tab::Settings && selection.matter.is_none() {
             render::settings(preferences.as_ref().ok())
+        } else if selection.tab == Tab::Firm && selection.matter.is_none() {
+            let candidates = firm::invite_candidates(&web, &opened, now);
+            firm::view(&opened.book, &person, now, &candidates)
         } else {
             let page = model::Page::new(&opened.book, &person, now);
             let offset = preferences.as_ref().map_or(0, |p| p.offset_min);
@@ -184,8 +189,15 @@ async fn sign_in(
     headers: HeaderMap,
     Form(form): Form<Invitation>,
 ) -> Response {
-    blocking(
-        move || match web.oauth.web_login(&form.invitation, &headers) {
+    blocking(move || {
+        // Keep the data check and first sign-in together. The lock order is
+        // the same as issuance: files first, then the authorization store.
+        let guard = web.files.lock().ok();
+        match web
+            .oauth
+            .web_login(&form.invitation, &headers, |id, issuer| {
+                guard.is_some() && firm::approve_redemption(&web, id, issuer)
+            }) {
             Ok(Some(cookie)) => ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response(),
             Ok(None) => (
                 StatusCode::BAD_REQUEST,
@@ -195,8 +207,8 @@ async fn sign_in(
             )
                 .into_response(),
             Err(_) => unavailable(),
-        },
-    )
+        }
+    })
     .await
 }
 

@@ -36,6 +36,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 24. 31 December 2026: Add «+ Новое дело» to every phone tab and prefill «+ шаг внутри» and «+ что сделать после» from a matter card. Require only the result and offer optional parent, prerequisite, doer, beneficiary and due date in native fields without scripts. Use the same commands, visibility and undo as MCP. Show invented-data screenshots to claude-exmanager before merging.
 
+25. 30 December 2026: Add a firm page for an administrator, manager and employee: people, groups, roles, a personal invitation link, and the team's visible matters with who does what. Keep private matters closed to everyone except their owners. Prove the visibility rules and onboarding on an invented firm of 20 people and 30 projects.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.

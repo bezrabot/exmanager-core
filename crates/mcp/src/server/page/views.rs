@@ -477,7 +477,7 @@ pub(super) fn matters(
         Tab::Today => ctx.today(),
         Tab::Project => ctx.projects(),
         Tab::Waiting => ctx.people(),
-        Tab::Settings => String::new(),
+        Tab::Firm | Tab::Settings => String::new(),
     }
 }
 

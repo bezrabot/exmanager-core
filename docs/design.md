@@ -16,7 +16,7 @@ Three: **person**, **group**, **matter**. The rest follows from links.
 | --- | --- | --- |
 | Person | One record per human with all addresses | built |
 | Group | Firm, department, team, or two people with shared matters; groups nest | built |
-| Employee | Has a membership in our group, from a date, as member or admin | built |
+| Employee | Has a membership in our group, from a date, as member, manager or admin | built |
 | Counterparty | Has matters with us and no membership | built |
 | User | Any person with a sign-in; a counterparty can become one, the record stays | built (OAuth uses the existing person ID) |
 | Matter | Result, due date, source, and three roles: who does it, who needs it, who watches it | built |
@@ -89,7 +89,7 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 4. The MCP server with sign-in: two people, nobody sees the other's private matters.
 5. Chats from UserIO and the finding of promises. Consent of the people in a chat comes first.
 6. Private reminders and the morning message. [Reminder buttons](inner-loop.md#telegram-reminder-buttons) use the separate UserIO account and its inline helper, initially in an isolated test chat only.
-7. *Built*: one [page for the signed-in person](sign-in.md#страница-дел), with ready work, the visible project tree, waiting, and private reminder settings. Closing and undo use the same commands and vault as MCP.
+7. *Built*: one [page for the signed-in person](sign-in.md#страница-дел), with ready work, the visible project tree, waiting, and private reminder settings. Closing and undo use the same commands and vault as MCP. The Team tab uses group membership for the roster and scope, and the existing explicit matter visibility rule for every row. It also offers operator-delegated first sign-in for new employees.
 
 ## Передача дела агентам
 

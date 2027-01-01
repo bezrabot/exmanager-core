@@ -5,6 +5,7 @@ mod plan;
 pub(crate) mod preferences;
 pub(crate) mod recordings;
 mod reminders;
+mod signup;
 
 use crate::book::{self, Book, Change, Edit, Find, Refusal};
 use crate::server::memory::{Candidate, Document};
@@ -88,7 +89,7 @@ impl Files {
         Ok(history)
     }
 
-    pub(crate) fn load<'a>(&'a self, person: &'a PersonId) -> Result<Opened<'a>, Refusal> {
+    pub(crate) fn lock(&self) -> Result<File, Refusal> {
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -97,6 +98,23 @@ impl Files {
             .map_err(|_| Refusal::Invalid("data folder is unavailable".into()))?;
         lock.lock()
             .map_err(|_| Refusal::Invalid("data folder cannot be locked".into()))?;
+        Ok(lock)
+    }
+
+    pub(crate) fn directory(&self) -> Directory {
+        let directory = self.root.join("directory");
+        Directory {
+            people: directory_records::<Person>(&directory.join("people")),
+            groups: directory_records::<Group>(&directory.join("groups")),
+            memberships: read_json(&directory.join("memberships.json"))
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn load<'a>(&'a self, person: &'a PersonId) -> Result<Opened<'a>, Refusal> {
+        let lock = self.lock()?;
         let mut opened = Opened {
             files: self,
             person,
@@ -204,7 +222,6 @@ impl Opened<'_> {
             }
             Err(_) => self.warnings.push("shared folder is unavailable".into()),
         }
-        let directory = root.join("directory");
         self.book = Book {
             matters: self
                 .matters
@@ -216,14 +233,7 @@ impl Opened<'_> {
                 .iter()
                 .map(|s| s.document().record.clone())
                 .collect(),
-            directory: Directory {
-                people: directory_records::<Person>(&directory.join("people")),
-                groups: directory_records::<Group>(&directory.join("groups")),
-                memberships: read_json(&directory.join("memberships.json"))
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-            },
+            directory: self.files.directory(),
         };
     }
 

@@ -100,3 +100,5 @@ a.t:hover,a.t:focus-visible{color:var(--acc);text-decoration-color:currentColor}
 .created [role=status]{margin-bottom:0}
 .created button:not(.ck){margin-top:8px}
 @media(max-width:760px){header{gap:10px}header .gear{margin-left:0}header .create-action{margin-left:auto}}
+
+@media(max-width:420px){nav a{padding-inline:8px}}

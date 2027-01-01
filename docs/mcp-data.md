@@ -17,7 +17,8 @@ FOLDER/
   shared/                     # only the current files of matters with viewers
   directory/people/           # person Markdown records
   directory/groups/           # group Markdown records
-  directory/memberships.json  # optional memberships
+  directory/memberships.json  # optional memberships: member, manager, admin
+  directory/web-onboarding.json # optional list of IDs approved for first web sign-in
 ```
 
 The OAuth person ID is the vault directory name and must be a plain
@@ -30,6 +31,19 @@ no matter text. No revision, pending write, or private publication is
 stored in `shared`. An older standalone store with `shared/.history` must
 be migrated into authorized vaults before serving; MCP refuses it. Keep vaults and the server data root accessible only
 to the service/authorized local operators, not to HTTP clients.
+
+To delegate first browser sign-in to a group administrator, the operator
+provisions a new directory person, an active \`member\` membership and an
+empty vault, then adds the person ID to \`directory/web-onboarding.json\`
+(a JSON array of person ID strings). Only use this list for new people, not
+for account recovery. The web form refuses accounts with prior credentials,
+nonempty or unavailable vaults, or access to existing shared matters. Do not
+pre-share matters with a pending account. Once the person has signed in, the
+administrator cannot issue another link for that ID, even after sign-out
+or revocation. Keep using the operator's regular sign-in workflow for existing
+accounts, managers, administrators and MCP. Removing an ID from the list
+blocks redemption while it is absent; revoke or replace the link to cancel
+it permanently. Keep the approved list separate from Git like the directory.
 
 Share or unshare using `change_matter`, not by editing the watcher or
 viewers in YAML. A cross-folder move durably prepares both versions in
