@@ -63,7 +63,7 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 - One public HTTPS address, own sign-in for everyone (OAuth). It speaks 2026-07-28 and the older protocol: old clients get all tools, new ones events as well.
 - *Built*: [MCP events, tasks, and form callbacks](mcp-events.md). The `io.modelcontextprotocol/events` feed reports a newly visible matter, a matter due today, or a recorded answer. The payload is just the matter ID and reason, after checking visibility. Poll and push use the existing `/mcp`; verified webhooks require an operator-approved destination. Call-transcribed events are still planned.
 - Works alone. UserIO adds messengers, mail and calls; BezHands adds the person's own machine; agent-herder takes work for agents, and the matter keeps a link to it.
-- Outward it goes only through the connections of the person it works for.
+- Outward it goes only through the connections of the person it works for. [Per-person connections](connections-per-person.md) defines who provisions them, where missing events belong, and how to verify isolation at BezHands.
 - Telegram voice goes unchanged (OGG/Opus) only to the privately configured OpenAI-compatible transcription server; on failure, tell the sender and keep the recording for another try instead of creating an empty matter.
 - *Built*: the [optional inner loop](inner-loop.md) is a separate FastAgent process. It posts own due reminders through MCP and reviews approved, queued chat messages on a cheap model. It has no direct data or delivery access.
 
