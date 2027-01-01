@@ -16,7 +16,7 @@ Three: **person**, **group**, **matter**. The rest follows from links.
 | --- | --- | --- |
 | Person | One record per human with all addresses | built |
 | Group | Firm, department, team, or two people with shared matters; groups nest | built |
-| Employee | Has a membership in our group, from a date, as member or admin | built |
+| Employee | Has a membership in our group, from a date, as member, manager or admin | built |
 | Counterparty | Has matters with us and no membership | built |
 | User | Any person with a sign-in; a counterparty can become one, the record stays | built (OAuth uses the existing person ID) |
 | Matter | Result, due date, source, and three roles: who does it, who needs it, who watches it | built |
@@ -51,6 +51,8 @@ The lead is chosen per occasion (a matter and a reason to write), not per person
 6. A find keeps its message, duplicates merge, the person is asked once, a refusal counts for all agents.
 7. An agent that can't subscribe is told in an ordinary answer: "3 finds, ask the person".
 
+*Built*: [review overdue counterparty letters](counterparty-reminders.md) in the watcher's private Telegram secretary chat. ExManager previews but cannot send from MCP. Only an explicit reply to the exact question approves that letter, and UserIO keeps one durable outgoing letter and receipt per occasion.
+
 Limit: in its own chat an outer agent can write past these rules. Only the shared chat is enforced.
 
 ## One MCP server
@@ -61,7 +63,7 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 - One public HTTPS address, own sign-in for everyone (OAuth). It speaks 2026-07-28 and the older protocol: old clients get all tools, new ones events as well.
 - *Built*: [MCP events, tasks, and form callbacks](mcp-events.md). The `io.modelcontextprotocol/events` feed reports a newly visible matter, a matter due today, or a recorded answer. The payload is just the matter ID and reason, after checking visibility. Poll and push use the existing `/mcp`; verified webhooks require an operator-approved destination. Call-transcribed events are still planned.
 - Works alone. UserIO adds messengers, mail and calls; BezHands adds the person's own machine; agent-herder takes work for agents, and the matter keeps a link to it.
-- Outward it goes only through the connections of the person it works for.
+- Outward it goes only through the connections of the person it works for. [Per-person connections](connections-per-person.md) defines who provisions them, where missing events belong, and how to verify isolation at BezHands.
 - Telegram voice goes unchanged (OGG/Opus) only to the privately configured OpenAI-compatible transcription server; on failure, tell the sender and keep the recording for another try instead of creating an empty matter.
 - *Built*: the [optional inner loop](inner-loop.md) is a separate FastAgent process. It posts own due reminders through MCP and reviews approved, queued chat messages on a cheap model. It has no direct data or delivery access.
 
@@ -86,8 +88,8 @@ Tools, resources and events are the whole surface; the inner loop has no other d
 3. The encrypted folder with search inside, tried with two invented people.
 4. The MCP server with sign-in: two people, nobody sees the other's private matters.
 5. Chats from UserIO and the finding of promises. Consent of the people in a chat comes first.
-6. Reminders and the morning message, the Telegram account with buttons (tested in a test chat).
-7. *Built*: one [page for the signed-in person](sign-in.md#страница-дел), with ready work, the visible project tree, waiting, and private reminder settings. Closing and undo use the same commands and vault as MCP.
+6. Private reminders and the morning message. [Reminder buttons](inner-loop.md#telegram-reminder-buttons) use the separate UserIO account and its inline helper, initially in an isolated test chat only.
+7. *Built*: one [page for the signed-in person](sign-in.md#страница-дел), with ready work, the visible project tree, waiting, and private reminder settings. Closing and undo use the same commands and vault as MCP. The Team tab uses group membership for the roster and scope, and the existing explicit matter visibility rule for every row. It also offers operator-delegated first sign-in for new employees.
 
 ## Передача дела агентам
 

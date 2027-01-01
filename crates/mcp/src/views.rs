@@ -110,7 +110,7 @@ pub fn view(book: &Book, caller: &PersonId, matter: &Matter, now: Millis) -> Mat
     graph_view(&graph, caller, matter, now)
 }
 
-fn graph_view(
+pub(crate) fn graph_view(
     graph: &MatterGraph<'_>,
     caller: &PersonId,
     matter: &Matter,

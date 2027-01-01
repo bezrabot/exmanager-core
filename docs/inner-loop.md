@@ -228,6 +228,54 @@ action; do not delete the claim or create a replacement to get around an
 uncertain send. Move \`morning-delivery.json\` out of the home to stop Telegram
 delivery without stopping the private reminder inbox.
 
+## Telegram reminder buttons
+
+The opt-in mirrors new private due and overdue reminders from the inner loop
+to **Saved Messages on a dedicated test account only**. Use invented matters;
+do not enable this on an owner's regular loop home. The normal morning message
+and counterparty approvals do not change. «Готово» closes the exact version
+the reminder was about. «Не сейчас» leaves the matter open. If the matter
+changed since the reminder or has open sub-matters, the button does not close
+it. `undo_last` reopens a matter without letting the old tap close it again.
+
+First use UserIO's `message_buttons` to verify the dedicated account, the exact
+Saved Messages chat (native peer equals the account ID), the inline helper and
+a single event for a tap. Verify that only one connector owns the account
+session. The helper's token stays in UserIO; ExManager must not start another
+Telegram session or another helper poller. Do not buy Premium. If the isolated
+binding or its token is unavailable, stop and notify the coordinator.
+
+Enable the existing inner loop for an invented person and put
+`telegram-reminders.json` in that private home (mode `0600`):
+
+```json
+{
+  "person": "invented-owner",
+  "account_ref": "telegram:123",
+  "conversation_id": "conv_invented_saved",
+  "bot_ref": "456",
+  "proof_request_id": "invented-userio-smoke-send",
+  "start_at_ms": 1798758000000,
+  "facade_command": ["/private/bin/userio-mcp-facade", "--config", "/private/facade.json"]
+}
+```
+
+Set `start_at_ms` to the opt-in time in UTC milliseconds, before generating
+the invented reminders. `proof_request_id` names the prior UserIO smoke
+message: a read-only status call verifies its account, self-peer, chat and
+helper before any matter title is sent. Give the facade access to
+`message.buttons` for this account only. The command runs the stdio facade
+or a private transport to it; it does not run the Telegram connector.
+
+A pass sends each eligible occasion once and polls taps using the private
+`telegram-reminder-state.json` cursor. A lost send reply is read back by its
+original request ID. A lost close reply can be retried with the same tap key:
+the matter and the receipt are committed together. Taps are handled on the
+next inner-loop pass; the regular timer runs roughly every three hours.
+Remove `telegram-reminders.json` to stop both sending and reading taps. Keep
+the state and UserIO journal if you re-enable, so earlier sends and taps do
+not repeat. No delivery to real people is enabled by this setup.
+
 ## UserIO secretary
 
 An opted-in home can also answer people who write to the UserIO manager from
@@ -237,15 +285,24 @@ their own Telegram accounts (wish 16). A user timer starts a pass about every
 identified by the private settings, never by the message text.
 
 For every new incoming message the pass claims the message id once in the
-private home, records the matter over the same signed-in MCP session as the
-loop, and answers in the same chat with \`userio.messages.prepare\` and a
+private home. It handles text over the same signed-in MCP session as the
+loop and answers in the same chat with \`userio.messages.prepare\` and a
 confirmed send. A claimed message is never sent twice: an interrupted pass
 reconciles its claim against the draft receipt before anything goes out
-again. Voice messages are transcribed only on the configured transcription
-server; a failed recognition keeps the original in the home and is answered
-with a note instead. Without a working model the message still gets an
-answer that it arrived and is kept. The journal and stdout carry counts
-only; message text never reaches logs or the repository.
+again. Without a working text model the sender still gets an acknowledgment.
+
+For a Telegram voice message the secretary downloads the original from that
+account and hands it to [\`voice-intake\`](mcp-data.md#voice-intake) through a
+private pipe. The command keeps it in the signed-in person's open vault and
+transcribes only on the configured transcription server. The secretary
+uses the transcript as the message text: the same model can add or close
+matters and reply in the same chat. A new matter uses the Telegram message
+ID as its source; the secretary does not create a separate find.
+If transcription fails, the sender is told that the recording was kept
+for another try. To recover the transcript locally, run \`voice-intake
+--transcript-only\` with the saved \`source\` and omit \`--recording\`. This
+does not replay the secretary's reply. Journal output carries counts only;
+message text never reaches logs or the repository.
 
 The private \`secretary.json\` in the home turns the secretary on; moving it
 out stops the passes:

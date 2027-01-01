@@ -8,6 +8,7 @@ use std::fmt::Write;
 
 struct Ctx<'a, F: Fn(&str) -> Option<String>> {
     page: &'a Page,
+    tab: Tab,
     /// Ids of the top matters, in order; the place gives the colour.
     roots: Vec<&'a str>,
     now: Millis,
@@ -73,30 +74,57 @@ impl<F: Fn(&str) -> Option<String>> Ctx<'_, F> {
         self.roots.iter().position(|id| *id == root).unwrap_or(0) % 3 + 1
     }
 
-    fn row(&self, row: &Row, indent: usize, project: bool) -> String {
-        let matter = &row.matter;
-        let title = escape(&matter.title);
-        let done = if is_open(row) { "" } else { " done" };
-        let mut html = format!(
-            r#"<div class="row p{} l{}{done}">"#,
-            self.colour(row),
-            indent.min(2)
-        );
-        match (self.revision)(&matter.id).filter(|_| is_open(row)) {
-            Some(revision) => {
-                let _ = write!(
-                    html,
-                    r#"<form method=post action="/page/close"><input type=hidden name=id value="{}"><input type=hidden name=revision value="{}"><button class="ck" aria-label="Закрыть дело: {title}"></button></form>"#,
-                    escape(&matter.id),
-                    escape(&revision)
-                );
-            }
-            None => {
-                let mark = if done.is_empty() { "" } else { "✓" };
-                let _ = write!(html, "<span class=ck>{mark}</span>");
-            }
+    fn link(&self, id: &str, title: &str) -> String {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("tab", self.tab.query())
+            .append_pair("matter", id)
+            .finish();
+        format!(
+            r#"<a class=t href="/?{}">{}</a>"#,
+            escape(&query),
+            escape(title)
+        )
+    }
+
+    fn close_form(&self, row: &Row, on_card: bool) -> Option<String> {
+        if !is_open(row) {
+            return None;
         }
-        let _ = write!(html, "<div><div class=t>{title}</div><div class=meta>");
+        let revision = (self.revision)(&row.matter.id)?;
+        let button = if on_card {
+            "<button>Закрыть дело</button>".into()
+        } else {
+            format!(
+                r#"<button class=ck aria-label="Закрыть дело: {}"></button>"#,
+                escape(&row.matter.title)
+            )
+        };
+        Some(format!(
+            r#"<form method=post action="/page/close"><input type=hidden name=id value="{}"><input type=hidden name=revision value="{}">{button}</form>"#,
+            escape(&row.matter.id),
+            escape(&revision)
+        ))
+    }
+
+    fn row(&self, row: &Row, project: bool) -> String {
+        let matter = &row.matter;
+        let done = if is_open(row) { "" } else { " done" };
+        let mut html = format!(r#"<div class="row p{}{done}">"#, self.colour(row));
+        if let Some(form) = self.close_form(row, false) {
+            html.push_str(&form);
+        } else {
+            let mark = match matter.state {
+                "done" => "✓",
+                "dropped" => "—",
+                _ => "",
+            };
+            let _ = write!(html, "<span class=ck>{mark}</span>");
+        }
+        let _ = write!(
+            html,
+            "<div>{}<div class=meta>",
+            self.link(&matter.id, &matter.title)
+        );
         if is_open(row) {
             if let Some(at) = matter.due {
                 let _ = write!(
@@ -137,13 +165,13 @@ impl<F: Fn(&str) -> Option<String>> Ctx<'_, F> {
     }
 
     fn rows(&self, rows: &[&Row]) -> String {
-        rows.iter().map(|row| self.row(row, 0, false)).collect()
+        rows.iter().map(|row| self.row(row, false)).collect()
     }
 
     fn today(&self) -> String {
         let mine = self
             .page
-            .0
+            .rows
             .iter()
             .filter(|r| is_open(r) && r.mine && r.matter.open_sub_matters == 0);
         let (later, mut now): (Vec<&Row>, Vec<&Row>) = mine.partition(|r| is_later(r));
@@ -159,7 +187,7 @@ impl<F: Fn(&str) -> Option<String>> Ctx<'_, F> {
             let _ = write!(
                 html,
                 r#"<section class="card first">{}</section>"#,
-                self.row(first, 0, false)
+                self.row(first, false)
             );
         }
         let (promised, own): (Vec<&Row>, Vec<&Row>) = now.into_iter().partition(|r| !r.for_me);
@@ -196,50 +224,77 @@ impl<F: Fn(&str) -> Option<String>> Ctx<'_, F> {
         format!("<section class=one>{html}</section>")
     }
 
+    fn branches(&self, root: &Row) -> String {
+        // Use an explicit stack: a project may have any number of levels.
+        enum Node<'a> {
+            Row(&'a Row),
+            EndBranch,
+        }
+        let mut html = String::new();
+        let mut pending = vec![Node::Row(root)];
+        while let Some(node) = pending.pop() {
+            match node {
+                Node::EndBranch => html.push_str("</ul></details></li>"),
+                Node::Row(row) => {
+                    let _ = write!(html, "<li>{}", self.row(row, true));
+                    if row.children.is_empty() {
+                        html.push_str("</li>");
+                        continue;
+                    }
+                    let summary = if is_later_title(&row.matter.title) {
+                        "Идеи на потом"
+                    } else {
+                        "Внутри"
+                    };
+                    let open = if is_later_title(&row.matter.title) {
+                        ""
+                    } else {
+                        " open"
+                    };
+                    let _ = write!(
+                        html,
+                        "<details class=branch{open}><summary>{summary} · {}</summary><ul class=branches>",
+                        row.children.len()
+                    );
+                    pending.push(Node::EndBranch);
+                    pending.extend(
+                        row.children
+                            .iter()
+                            .rev()
+                            .filter_map(|id| self.page.row(id))
+                            .map(Node::Row),
+                    );
+                }
+            }
+        }
+        html
+    }
+
     fn projects(&self) -> String {
         let mut cards = String::new();
         let mut single = String::new();
         for (place, root) in self.roots.iter().enumerate() {
-            let tree: Vec<&Row> = self
-                .page
-                .0
-                .iter()
-                .filter(|r| root_of(r).0 == *root)
-                .collect();
-            let below: Vec<&Row> = tree
-                .iter()
-                .filter(|r| r.matter.id != *root)
-                .copied()
-                .collect();
-            if below.is_empty() {
-                for row in &tree {
-                    single.push_str(&self.row(row, 0, true));
-                }
+            let Some(root_row) = self.page.row(root) else {
+                continue;
+            };
+            if root_row.children.is_empty() {
+                single.push_str(&self.row(root_row, true));
                 continue;
             }
-            let title = root_of(below[0]).1;
             // «Потом» is a folder of ideas, not a step of the project.
-            let counted: Vec<&&Row> = below.iter().filter(|r| !is_later(r)).collect();
-            let done = counted.iter().filter(|r| !is_open(r)).count();
-            let (mut now, mut later, mut ideas) = (String::new(), String::new(), 0);
-            for row in &below {
-                let indent = row.matter.path.len().saturating_sub(1);
-                if is_later(row) {
-                    if !is_later_title(&row.matter.title) {
-                        later.push_str(&self.row(row, 0, true));
-                        ideas += 1;
-                    }
-                } else {
-                    now.push_str(&self.row(row, indent, true));
-                }
-            }
+            let (done, total) = self
+                .page
+                .rows
+                .iter()
+                .filter(|r| r.matter.id != *root && root_of(r).0 == *root && !is_later(r))
+                .fold((0, 0), |(done, total), r| {
+                    (done + usize::from(r.matter.state == "done"), total + 1)
+                });
             let _ = write!(
                 cards,
-                r#"<section class=card><div class=phead><div class=pline><b>{}</b><span>{done} из {}</span></div>{}</div>{now}{}</section>"#,
-                escape(title),
-                counted.len(),
-                bar(done, counted.len(), place % 3 + 1),
-                fold("Идеи на потом", ideas, &later)
+                r#"<section class=card><div class=phead><div class=pline><b>Ход проекта</b><span>{done} из {total}</span></div>{}</div><ul class=tree>{}</ul></section>"#,
+                bar(done, total, place % 3 + 1),
+                self.branches(root_row)
             );
         }
         if !single.is_empty() {
@@ -254,10 +309,90 @@ impl<F: Fn(&str) -> Option<String>> Ctx<'_, F> {
         format!("<h1>Проекты</h1><div class=grid>{cards}</div>")
     }
 
+    fn card(&self, row: &Row) -> String {
+        let matter = &row.matter;
+        let mut html = format!(
+            r#"<article class="one matter-card"><a class=back href="/?tab={}">К списку</a>"#,
+            self.tab.query()
+        );
+        if !matter.path.is_empty() {
+            html.push_str(r#"<ol class=crumbs aria-label="Путь к делу">"#);
+            for step in &matter.path {
+                let _ = write!(html, "<li>{}</li>", self.link(&step.id, &step.title));
+            }
+            html.push_str("</ol>");
+        }
+        let _ = write!(html, "<h1>{}</h1>", escape(&matter.title));
+        if let Some(source_link) = &matter.source {
+            html.push_str(&source(source_link));
+        }
+        let before: Vec<_> = row
+            .prerequisites
+            .iter()
+            .filter_map(|id| self.page.row(id))
+            .collect();
+        let children: Vec<_> = row
+            .children
+            .iter()
+            .filter_map(|id| self.page.row(id))
+            .collect();
+        let done = children.iter().filter(|r| r.matter.state == "done").count();
+        let after: Vec<_> = self
+            .page
+            .rows
+            .iter()
+            .filter(|r| r.prerequisites.contains(&matter.id))
+            .collect();
+        for (heading, empty, rows, action) in [
+            ("Сначала".into(), "Нет связанных дел.", before, None),
+            (
+                format!("Внутри · {done} из {}", children.len()),
+                "Нет вложенных дел.",
+                children,
+                Some(("within", "+ шаг внутри")),
+            ),
+            (
+                "Потом откроется".into(),
+                "Другие дела не ждут это дело.",
+                after,
+                Some(("waits_for", "+ что сделать после")),
+            ),
+        ] {
+            let _ = write!(html, "<section><h2>{heading}</h2>");
+            if rows.is_empty() {
+                let _ = write!(html, "<p class=sub>{empty}</p>");
+            } else {
+                if heading == "Сначала" {
+                    html.push_str("<p class=sub>Это дело ждёт перечисленные ниже дела.</p>");
+                } else if heading == "Потом откроется" {
+                    html.push_str("<p class=sub>У этих дел могут быть и другие условия.</p>");
+                }
+                let _ = write!(html, "<div class=card>{}</div>", self.rows(&rows));
+            }
+            if let Some((field, label)) = action {
+                html.push_str(&super::create::link(
+                    self.tab,
+                    Some((field, &matter.id)),
+                    label,
+                ));
+            }
+            html.push_str("</section>");
+        }
+        if let Some(form) = self.close_form(row, true) {
+            html.push_str(&form);
+        } else if matter.state == "done" {
+            html.push_str("<p class=sub>Дело закрыто.</p>");
+        } else if matter.state == "dropped" {
+            html.push_str("<p class=sub>Дело отменено.</p>");
+        }
+        html.push_str("</article>");
+        html
+    }
+
     fn people(&self) -> String {
         let open: Vec<&Row> = self
             .page
-            .0
+            .rows
             .iter()
             .filter(|r| is_open(r) && !is_later(r) && r.matter.open_sub_matters == 0)
             .collect();
@@ -299,6 +434,37 @@ impl<F: Fn(&str) -> Option<String>> Ctx<'_, F> {
     }
 }
 
+impl<'a, F: Fn(&str) -> Option<String>> Ctx<'a, F> {
+    fn new(tab: Tab, page: &'a Page, now: Millis, offset_min: i32, revision: F) -> Self {
+        let roots = page
+            .rows
+            .iter()
+            .filter(|r| r.matter.path.is_empty())
+            .map(|r| r.matter.id.as_str())
+            .collect();
+        Self {
+            page,
+            tab,
+            roots,
+            now,
+            offset_min,
+            revision,
+        }
+    }
+}
+
+pub(super) fn card(
+    tab: Tab,
+    page: &Page,
+    id: &str,
+    now: Millis,
+    offset_min: i32,
+    revision: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let row = page.row(id)?;
+    Some(Ctx::new(tab, page, now, offset_min, revision).card(row))
+}
+
 pub(super) fn matters(
     tab: Tab,
     page: &Page,
@@ -306,25 +472,12 @@ pub(super) fn matters(
     offset_min: i32,
     revision: impl Fn(&str) -> Option<String>,
 ) -> String {
-    let mut roots: Vec<&str> = Vec::new();
-    for row in &page.0 {
-        let root = root_of(row).0;
-        if !roots.contains(&root) {
-            roots.push(root);
-        }
-    }
-    let ctx = Ctx {
-        page,
-        roots,
-        now,
-        offset_min,
-        revision,
-    };
+    let ctx = Ctx::new(tab, page, now, offset_min, revision);
     match tab {
         Tab::Today => ctx.today(),
         Tab::Project => ctx.projects(),
         Tab::Waiting => ctx.people(),
-        Tab::Settings => String::new(),
+        Tab::Firm | Tab::Settings => String::new(),
     }
 }
 

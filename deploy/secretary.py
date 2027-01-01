@@ -16,20 +16,22 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
-import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 REPLY_LIMIT = 700
 HISTORY_LIMIT = 20
 MODEL_TIMEOUT = 90
 TRANSCRIBE_TIMEOUT = 180
+VOICE_MAX_BYTES = 8 * 1024 * 1024
+VOICE_ORIGINAL_KEPT = 2
 
 INSTRUCTION = (
     "Ты секретарь человека: записываешь его дела в ExManager и отвечаешь коротко по-русски. "
@@ -41,16 +43,9 @@ INSTRUCTION = (
 )
 
 
+from counterparty_reminders import review_chat, validate_config as validate_reminders
 from morning_delivery import _matching_draft
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None  # Never forward the bearer token to another origin.
-
-
-def _fetch(request, timeout=30):
-    return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
+from userio_reader import audio_attachment, call as _userio_call, fetch as _fetch
 
 
 def load_config(home):
@@ -105,14 +100,6 @@ def message_text(message):
     return body.strip() if isinstance(body, str) else ""
 
 
-def audio_attachment(message):
-    for one in message.get("attachments") or []:
-        if isinstance(one, dict) and (one.get("kind") == "voice"
-                                      or str(one.get("content_type") or "").startswith("audio/")):
-            return one
-    return None
-
-
 def incoming_messages(batch):
     """(incoming messages sorted by time, newest received_at of any message)."""
     newest = 0
@@ -152,7 +139,9 @@ def parse_model_reply(text, open_ids):
 def kept_reply(kind):
     """The fail-open answer: the message arrived and is kept."""
     if kind == "voice":
-        return "Голосовое получил и сохранил. Расшифровать пока не получилось, попробую позже."
+        return "Голосовое сохранил. Расшифровать пока не получилось; запись можно расшифровать позже."
+    if kind == "voice_unavailable":
+        return "Не удалось обработать голосовое. Не могу подтвердить, что запись сохранилась."
     if kind == "model":
         return "Сообщение получил и сохранил. Записать в дела пока не получилось, попробую позже."
     return "Сообщение получил и сохранил."
@@ -197,95 +186,19 @@ def claim_message(home, message_id, chat, kind, received_at):
     }, claim=True)
 
 
-def _userio_call(config, name, arguments):
-    token = Path(config["token_file"]).read_text().strip()
-    if not token:
-        raise ValueError("UserIO token file is empty")
-    body = json.dumps({
-        "jsonrpc": "2.0", "id": "exmanager-secretary",
-        "method": "tools/call",
-        "params": {
-            "name": name, "arguments": arguments,
-            "_meta": {
-                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                "io.modelcontextprotocol/clientCapabilities": {},
-            },
-        },
-    }).encode()
-    request = urllib.request.Request(
-        config["endpoint"].rstrip("/") + "/mcp",
-        data=body,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-            "MCP-Protocol-Version": "2026-07-28",
-            "Mcp-Method": "tools/call",
-            "Mcp-Name": name,
-        },
-        method="POST",
-    )
-    try:
-        with _fetch(request) as response:
-            raw = response.read()
-    except (urllib.error.URLError, TimeoutError) as error:
-        raise RuntimeError("UserIO request did not complete") from error
-    if raw.lstrip().startswith(b"{"):
-        result = json.loads(raw)
-    else:
-        for line in raw.decode("utf-8").splitlines():
-            if line.startswith("data: "):
-                result = json.loads(line[6:])
-                break
-        else:
-            raise RuntimeError("UserIO returned no MCP response")
-    if "error" in result:
-        raise RuntimeError("UserIO MCP request failed")
-    tool = result.get("result", {})
-    if tool.get("isError"):
-        raise RuntimeError("UserIO tool failed")
-    structured = tool.get("structuredContent")
-    if isinstance(structured, dict):
-        return structured
-    content = tool.get("content", [])
-    if content and isinstance(content[0].get("text"), str):
-        return json.loads(content[0]["text"])
-    raise RuntimeError("UserIO returned no structured result")
-
-
-def _multipart(fields, filename, content_type, data):
-    boundary = hashlib.sha256(data).hexdigest()
-    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
-             for name, value in fields]
-    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
-                 f"Content-Type: {content_type}\r\n\r\n".encode() + data + b"\r\n")
-    parts.append(f"--{boundary}--\r\n".encode())
-    return boundary.encode(), b"".join(parts)
-
-
-def transcribe(config, audio, filename="voice.ogg"):
-    """Speech to text on the owner's own transcription server; raises on failure."""
+def voice_intake(binary, data, config, chat, message_id, index, audio):
+    # This authenticated UserIO media URL has no token and is stable on replay.
+    source = (config["endpoint"].rstrip("/") + "/v1/conversations/" + quote(chat, safe="")
+              + "/media/" + quote(message_id, safe="") + f"/raw?attachment_index={index}")
     speech = config["transcription"]
-    key = Path(speech["key_file"]).read_text().strip()
-    if not key:
-        raise RuntimeError("transcription key file is empty")
-    boundary, body = _multipart(
-        [("model", speech["model"]), ("response_format", "json")],
-        filename, "audio/ogg", audio,
-    )
-    request = urllib.request.Request(
-        speech["base"].rstrip("/") + "/audio/transcriptions",
-        data=body,
-        headers={"Authorization": f"Bearer {key}",
-                 "Content-Type": f"multipart/form-data; boundary={boundary.decode()}"},
-        method="POST",
-    )
-    with _fetch(request, TRANSCRIBE_TIMEOUT) as response:
-        answer = json.loads(response.read())
-    text = answer.get("text")
-    if not isinstance(text, str) or not text.strip():
-        raise RuntimeError("transcription returned no text")
-    return text.strip()
+    return subprocess.run([
+        binary, "voice-intake", config["person"], "--data", data,
+        "--source", source, "--recording", "-", "--transcript-only",
+        "--transcription-base", speech["base"], "--model", speech["model"],
+        "--key-file", speech["key_file"], "--timeout-seconds", str(TRANSCRIBE_TIMEOUT),
+        "--max-bytes", str(VOICE_MAX_BYTES),
+    ], input=audio, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=TRANSCRIBE_TIMEOUT + 15)
 
 
 def ask_model(config, system, user):
@@ -308,16 +221,6 @@ def ask_model(config, system, user):
     with _fetch(request, MODEL_TIMEOUT) as response:
         answer = json.loads(response.read())
     return answer["choices"][0]["message"]["content"]
-
-
-def keep_original(home, audio):
-    """Keep the recording for another try; the name carries no content."""
-    folder = home / "voice-originals"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    path = folder / f"{hashlib.sha256(audio).hexdigest()}.ogg"
-    path.write_bytes(audio)
-    os.chmod(path, 0o600)
-    return path
 
 
 def _load_state(home):
@@ -386,7 +289,7 @@ def _normalize(message):
     }
 
 
-def _read_chat(userio, chat_config):
+def _read_chat(userio, chat_config, limit=HISTORY_LIMIT):
     """One chat read; the shape of a diagnostic test chat differs from Telegram."""
     chat = chat_config["conversation_id"]
     if chat_config.get("diagnostic"):
@@ -396,11 +299,14 @@ def _read_chat(userio, chat_config):
     })
     history = userio("userio.messenger.history", {
         "account_ref": chat_config["account_ref"], "conversation_id": chat,
-        "limit": HISTORY_LIMIT,
+        "limit": limit,
     })
+    messages = history.get("messages") or []
     return {"ok": bool(target.get("ok") and history.get("ok")),
-            "chat": target.get("chat") or {},
-            "messages": [_normalize(m) for m in history.get("messages") or []]}
+            "chat": target.get("chat") or {}, "history": messages,
+            "history_scoped": (history.get("conversation_id") == chat
+                               and history.get("account_ref") == chat_config["account_ref"]),
+            "messages": [_normalize(m) for m in messages]}
 
 
 def _chat_identity(batch, chat, chat_config):
@@ -435,53 +341,61 @@ def _send_reply(userio, chat, message_id, reply_text):
     })
 
 
-async def _answer_one(message, config, home, mcp, userio, model, asr, matters):
-    """Claim, record and answer one message; returns a fail-open kind or None.
-
-    Every incoming message is claimed once and answered once: with the
-    model's reply when one could be produced, otherwise with the fail-open
-    answer that the message arrived and is kept.
-    """
+async def _answer_one(message, config, home, mcp, userio, model, matters, binary, data):
+    # Claim, record and answer once; return a fail-open kind or None.
     chat = message["_chat"]
     message_id = str(message.get("message_id"))
     text = message_text(message)
-    kind = "text" if text else ("voice" if audio_attachment(message) else "attachment")
+    attachment = audio_attachment(message)
+    kind = "voice" if attachment else ("text" if text else "attachment")
     if not claim_message(home, message_id, chat, kind, int(message.get("received_at") or 0)):
         return "taken"
-    plan = None
+    fail_kind = None
     if kind == "voice":
-        attachment = audio_attachment(message) or {}
-        audio = None
         try:
+            account = message["_account_ref"]
+            index = int(attachment.get("attachment_index", attachment.get("idx", 0)))
             media = await asyncio.to_thread(userio, "userio.messenger.media", {
-                "account_ref": message["_account_ref"], "conversation_id": chat,
-                "message_id": message_id, "attachment_index": int(attachment.get("idx") or 0),
+                "account_ref": account, "conversation_id": chat,
+                "message_id": message_id, "attachment_index": index,
             })
-            encoded = (media.get("content") or {}).get("dataBase64")
-            if not isinstance(encoded, str) or not encoded:
-                raise RuntimeError("no audio bytes")
-            audio = base64.b64decode(encoded)
-            text = asr(config, audio)
+            if (not account or media.get("account_ref") != account or media.get("conversation_id") != chat
+                    or (media.get("source") or {}).get("message_id") != message_id):
+                raise ValueError("voice download does not match the message")
+            content = media.get("content") or {}
+            if content.get("partial"):
+                raise ValueError("voice download is incomplete")
+            audio = base64.b64decode(content["dataBase64"], validate=True)
+            intake = await asyncio.to_thread(voice_intake, binary, data, config, chat, message_id, index, audio)
+            if intake.returncode == VOICE_ORIGINAL_KEPT:
+                fail_kind = "voice"
+            elif intake.returncode != 0:
+                fail_kind = "voice_unavailable"
+            else:
+                text = intake.stdout.decode("utf-8").strip()
+                if not text:
+                    fail_kind = "voice_unavailable"
         except Exception:
-            if audio:
-                keep_original(home, audio)
-            text = None
-    if text:
+            fail_kind = "voice_unavailable"
+    if fail_kind:
+        reply_text = kept_reply(fail_kind)
+    elif text:
         try:
             reply = model(config, INSTRUCTION, _model_user(matters, text))
             plan = parse_model_reply(reply, {m.get("id") for m in matters})
         except Exception:
             plan = None
-    fail_kind = None
-    if plan is None:
-        fail_kind = "voice" if text is None else ("model" if kind != "attachment" else None)
-        reply_text = kept_reply(fail_kind)
+        if plan is None:
+            fail_kind = "model"
+            reply_text = kept_reply(fail_kind)
+        else:
+            reply_text = plan["reply"]
+            if plan["title"]:
+                await mcp("add_matter", {"title": plan["title"], "due": plan["due"], "source": message_id})
+            for matter_id in plan["close"]:
+                await mcp("change_matter", {"id": matter_id, "state": "done"})
     else:
-        reply_text = plan["reply"]
-        if plan["title"]:
-            await mcp("add_matter", {"title": plan["title"], "due": plan["due"], "source": message_id})
-        for matter_id in plan["close"]:
-            await mcp("change_matter", {"id": matter_id, "state": "done"})
+        reply_text = kept_reply(None)
     entry = claim_path(home, message_id)
     if message["_diagnostic"]:
         result = await asyncio.to_thread(_send_reply, userio, chat, message_id, reply_text)
@@ -507,7 +421,7 @@ async def _answer_one(message, config, home, mcp, userio, model, asr, matters):
     return fail_kind
 
 
-async def run_pass(home, mcp_factory, userio, model, asr):
+async def run_pass(home, mcp_factory, userio, model, *, binary, data):
     """One pass over every configured chat; counts only, never message text."""
     config = load_config(home)
     if config is None:
@@ -515,6 +429,15 @@ async def run_pass(home, mcp_factory, userio, model, asr):
     state = _load_state(home)
     reconcile_claims(home, userio, state)
     answered = kept = failed = 0
+    reminders = None
+    try:
+        settings = json.loads((home / "counterparty-reminders.json").read_text())
+        validate_reminders(settings, config)
+        reminders = settings
+    except FileNotFoundError:
+        pass  # The watcher has not opted in.
+    except (OSError, ValueError):
+        failed += 1
     async with mcp_factory(home) as mcp:
         view = await mcp("list_matters", {})
         if view.get("person") != config["person"]:
@@ -522,13 +445,25 @@ async def run_pass(home, mcp_factory, userio, model, asr):
         matters = [m for m in view.get("matters", []) if m.get("state") == "open"]
         for chat_config in config["chats"]:
             chat = chat_config["conversation_id"]
+            reviewing = reminders is not None and chat == reminders["secretary_chat"]
             try:
-                batch = await asyncio.to_thread(_read_chat, userio, chat_config)
+                batch = await asyncio.to_thread(_read_chat, userio, chat_config,
+                                                100 if reviewing else HISTORY_LIMIT)
             except Exception:
                 failed += 1
                 continue
             if not _chat_identity(batch, chat, chat_config) or not _reply_allowed(userio, chat_config):
                 continue
+            consumed = set()
+            if reviewing:
+                try:
+                    consumed = await review_chat(
+                        reminders, mcp, userio, batch, state.setdefault("reminder_decisions", {}),
+                        lambda: _write_entry(home / "secretary-state.json", state),
+                    )
+                except Exception:
+                    failed += 1
+                    continue  # Do not feed possible approval replies to the model.
             chat_state = state["chats"].setdefault(chat, {})
             if chat_state.get("cursor") is None:
                 chat_state["cursor"] = int(chat_config.get("start_at") or 0) - 1
@@ -547,13 +482,15 @@ async def run_pass(home, mcp_factory, userio, model, asr):
                     fresh.append(old)
             fresh.sort(key=lambda m: (m.get("received_at"), str(m.get("message_id"))))
             for message in fresh:
+                if message.get("message_id") in consumed:
+                    continue
                 message["_chat"] = chat
                 message["_account_ref"] = chat_config.get("account_ref")
                 message["_diagnostic"] = bool(chat_config.get("diagnostic"))
                 if claim_path(home, str(message.get("message_id"))).exists():
                     continue
                 try:
-                    outcome = await _answer_one(message, config, home, mcp, userio, model, asr, matters)
+                    outcome = await _answer_one(message, config, home, mcp, userio, model, matters, binary, data)
                 except Exception:
                     failed += 1  # the claim and its draft wait for the next reconcile
                     continue
@@ -598,6 +535,7 @@ async def mcp_session(home):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("home", type=Path, help="private FastAgent home for one person")
+    parser.add_argument("--data", required=True, type=Path, help="data folder of the installed MCP server")
     args = parser.parse_args()
     home = args.home.resolve()
     if load_config(home) is None:
@@ -612,7 +550,8 @@ def main():
         try:
             config = load_config(home)
             outcome = asyncio.run(run_pass(
-                home, mcp_session, partial(_userio_call, config), ask_model, transcribe,
+                home, mcp_session, partial(_userio_call, config), ask_model,
+                binary=Path(__file__).resolve().with_name("exmanager-mcp"), data=args.data,
             ))
         except Exception:
             print("Secretary pass failed; check the private settings, MCP sign-in and keys.", file=sys.stderr)

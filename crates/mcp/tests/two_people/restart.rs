@@ -498,3 +498,86 @@ async fn inner_pass_posts_once_and_reviews_only_the_persons_allowed_chat() {
     stop.cancel();
     handle.await.unwrap();
 }
+
+#[tokio::test]
+async fn only_the_watcher_gets_an_unsent_draft_for_an_overdue_outside_matter() {
+    let temp = tempfile::tempdir().unwrap();
+    let (url, stop, handle) = start_files(seed(temp.path())).await;
+    let mut anna = Client::connect(&url, ANNA_TOKEN, Protocol::New).await;
+    let mut boris = Client::connect(&url, BORIS_TOKEN, Protocol::New).await;
+    let (created, err, _) = anna
+        .tool(
+            "add_matter",
+            json!({
+                "title":"Invented blue parcel", "doer":"person:invented-outsider",
+                "due":NOON-1
+            }),
+        )
+        .await;
+    assert!(!err, "{created}");
+    let id = created["changed"][0]["id"].as_str().unwrap();
+
+    let (shared, err, _) = anna
+        .tool("change_matter", json!({"id":id,"share_with":["boris"]}))
+        .await;
+    assert!(!err, "{shared}");
+    let args = json!({"agent":"counterparty-reminders","counterparty_drafts":true});
+    for agent in ["counterparty-reminders", "another-invented-agent"] {
+        let (listed, err, _) = anna
+            .tool(
+                "what_to_say_now",
+                json!({"agent":agent,"counterparty_drafts":true}),
+            )
+            .await;
+        assert!(!err, "{listed}");
+        assert_eq!(listed["person"], "anna");
+        let draft = &listed["drafts"][0];
+        assert_eq!(draft["id"], id);
+        assert_eq!(draft["to"], "invented-outsider");
+        assert_eq!(draft["confirm_by"], "anna");
+        let text = draft["text"].as_str().unwrap();
+        assert!(text.contains("пожалуйста") && text.contains("Invented blue parcel"));
+    }
+    let (other, err, _) = boris.tool("what_to_say_now", args.clone()).await;
+    assert!(!err, "{other}");
+    assert_eq!(other["drafts"], json!([]));
+    let (changed, err, _) = anna
+        .tool("change_matter", json!({"id":id,"state":"done"}))
+        .await;
+    assert!(!err, "{changed}");
+    let (closed, err, _) = anna.tool("what_to_say_now", args).await;
+    assert!(!err, "{closed}");
+    assert_eq!(closed["drafts"], json!([]));
+    stop.cancel();
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn reminder_tap_survives_undo_without_closing_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let (url, stop, handle) = start_files(seed(temp.path())).await;
+    let mut anna = Client::connect(&url, ANNA_TOKEN, Protocol::New).await;
+    let (created, err, _) = anna
+        .tool("add_matter", json!({"title":"Invented beacon"}))
+        .await;
+    assert!(!err, "{created}");
+    let id = &created["changed"][0]["id"];
+    let (matter, err, _) = anna.tool("read_matter", json!({"id":id})).await;
+    assert!(!err, "{matter}");
+    let command = json!({
+        "id":id,"if_revision":matter["revision"],"state":"done","reminder_tap":"invented-tap"
+    });
+    let (closed, err, _) = anna.tool("change_matter", command.clone()).await;
+    assert!(!err, "{closed}");
+    assert_eq!(closed["changed"][0]["state"], "done");
+    let (undo, err, _) = anna.tool("undo_last", json!({})).await;
+    assert!(!err, "{undo}");
+    let (replay, err, _) = anna.tool("change_matter", command).await;
+    assert!(!err, "{replay}");
+    assert_eq!(replay["changed"], json!([]));
+    let (matter, err, _) = anna.tool("read_matter", json!({"id":id})).await;
+    assert!(!err, "{matter}");
+    assert_eq!(matter["state"], "open");
+    stop.cancel();
+    handle.await.unwrap();
+}

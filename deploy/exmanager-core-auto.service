@@ -5,4 +5,4 @@ Description=Install the newest green ExManager main
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/bin/sh %h/agents-projects/exmanager-core/deploy/exmanager.sh auto
-TimeoutStartSec=5min
+TimeoutStartSec=8min

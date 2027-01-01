@@ -1,13 +1,16 @@
 //! A first-party browser session. Its credential kind is never accepted by MCP.
 
-use super::{OAuth, browser, now, secret, store::Store, store_result, valid_secret};
+use super::{
+    OAuth, browser, now, secret,
+    store::{Store, WEB_KIND},
+    store_result, valid_secret,
+};
 use exmanager_core::people::PersonId;
 use http::{HeaderMap, HeaderValue, header};
 use rusqlite::Connection;
 use std::io;
 
 const LIFETIME: i64 = 30 * 24 * 60 * 60;
-const KIND: &str = "web";
 
 fn name(secure: bool) -> &'static str {
     if secure {
@@ -55,6 +58,7 @@ impl OAuth {
         &self,
         invitation: &str,
         headers: &HeaderMap,
+        approved: impl FnOnce(&str, &str) -> bool,
     ) -> io::Result<Option<HeaderValue>> {
         let input = invitation.trim();
         let Some(invite) = browser::pasted_key(&format!("{}/signin#", self.issuer()), input)
@@ -65,8 +69,12 @@ impl OAuth {
         let token = secret()?;
         let now = now();
         store_result(self.0.store.write(now, |tx| {
-            let Some(person) = Store::consume_invitation(tx, invite, now)? else {
-                return Ok(None);
+            let person = match Store::consume_invitation(tx, invite, now, true)? {
+                Some((person, _)) => person,
+                None => match Store::enroll_firm(tx, invite, now, approved)? {
+                    Some(person) => person,
+                    None => return Ok(None),
+                },
             };
             self.start_web(tx, headers, &token, &person, now).map(Some)
         }))
@@ -99,9 +107,36 @@ impl OAuth {
         now: i64,
     ) -> rusqlite::Result<Option<String>> {
         match self.web_key(headers) {
-            Some(key) => Store::owner(conn, key, KIND, now),
+            Some(key) => Store::owner(conn, key, WEB_KIND, now),
             None => Ok(None),
         }
+    }
+
+    pub(crate) fn firm_candidates(&self, mut people: Vec<PersonId>) -> io::Result<Vec<PersonId>> {
+        let conn = store_result(self.0.store.connection())?;
+        people.retain(|person| Store::firm_eligible(&conn, &person.0).unwrap_or(false));
+        Ok(people)
+    }
+
+    pub(crate) fn web_invite_firm(
+        &self,
+        person: &PersonId,
+        issuer: &PersonId,
+    ) -> io::Result<Option<(String, String)>> {
+        let key = secret()?;
+        let current = now();
+        let issued = store_result(self.0.store.write(current, |tx| {
+            Store::invite_firm(tx, &key, &person.0, &issuer.0, current + 3600)
+        }))?;
+        Ok(issued.then(|| (format!("{}/signin#{key}", self.issuer()), key)))
+    }
+
+    pub(crate) fn web_cancel_firm_invite(&self, person: &PersonId, key: &str) -> io::Result<()> {
+        store_result(
+            self.0
+                .store
+                .write(now(), |tx| Store::cancel_firm_invite(tx, &person.0, key)),
+        )
     }
 
     pub(crate) fn web_person(&self, headers: &HeaderMap) -> io::Result<Option<PersonId>> {

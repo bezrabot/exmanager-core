@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 type Result<T> = rusqlite::Result<T>;
+pub(super) const WEB_KIND: &str = "person-web";
+const FIRM_INVITE: &str = "firm-invite";
 const ACCESS_SECONDS: i64 = 10 * 60;
 const REFRESH_SECONDS: i64 = 30 * 24 * 60 * 60;
 const CODE_SECONDS: i64 = 90;
@@ -88,11 +90,15 @@ impl Store {
             tx.execute_batch(super::friends::records::SCHEMA)?;
             // Older databases get the new columns; their clients count as granted.
             add_column(tx, "credentials", "spent_at INTEGER NOT NULL DEFAULT 0")?;
+            add_column(tx, "credentials", "invited_by TEXT")?;
             add_column(tx, "clients", "created INTEGER NOT NULL DEFAULT 0")?;
             add_column(tx, "clients", "granted INTEGER NOT NULL DEFAULT 1")?;
             tx.execute_batch(
                 "CREATE INDEX IF NOT EXISTS by_pending_client_age
-                 ON clients(created) WHERE granted = 0;",
+                 ON clients(created) WHERE granted = 0;
+                 CREATE TABLE IF NOT EXISTS firm_enrolled (person TEXT PRIMARY KEY NOT NULL);
+                 INSERT OR IGNORE INTO firm_enrolled
+                    SELECT DISTINCT owner FROM credentials WHERE kind != 'firm-invite';",
             )?;
             let saved = tx
                 .query_row("SELECT issuer FROM settings", [], |row| {
@@ -178,31 +184,113 @@ impl Store {
             .transpose()
     }
 
-    pub fn invite(conn: &Connection, key: &str, person: &str, expires: i64) -> Result<()> {
+    pub fn invite(
+        conn: &Connection,
+        key: &str,
+        person: &str,
+        expires: i64,
+        browser_allowed: bool,
+    ) -> Result<()> {
+        Self::retire_firm_invites(conn, person)?;
+        let kind = if browser_allowed {
+            "person-invite"
+        } else {
+            "invite"
+        };
         conn.execute(
-            "INSERT INTO credentials (id,kind,owner,client,expires) VALUES (?,'invite',?,'',?)",
-            params![hash(key.as_bytes()), person, expires],
+            "INSERT INTO credentials (id,kind,owner,client,expires) VALUES (?,?,?,'',?)",
+            params![hash(key.as_bytes()), kind, person, expires],
         )?;
         Ok(())
     }
 
+    pub fn firm_eligible(conn: &Connection, person: &str) -> Result<bool> {
+        conn.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM firm_enrolled WHERE person = ?)",
+            [person],
+            |r| r.get(0),
+        )
+    }
+
+    fn retire_firm_invites(conn: &Connection, person: &str) -> Result<()> {
+        conn.execute("INSERT OR IGNORE INTO firm_enrolled VALUES (?)", [person])?;
+        conn.execute(
+            "DELETE FROM credentials WHERE owner = ? AND kind = ?",
+            params![person, FIRM_INVITE],
+        )?;
+        Ok(())
+    }
+
+    pub fn invite_firm(
+        conn: &Connection,
+        key: &str,
+        person: &str,
+        issuer: &str,
+        expires: i64,
+    ) -> Result<bool> {
+        if !Self::firm_eligible(conn, person)? {
+            return Ok(false);
+        }
+        // Reissuing replaces a lost link without disclosing the old one.
+        conn.execute(
+            "DELETE FROM credentials WHERE owner = ? AND kind = ?",
+            params![person, FIRM_INVITE],
+        )?;
+        conn.execute(
+            "INSERT INTO credentials (id,kind,owner,client,expires,invited_by)
+             VALUES (?,?,?,'',?,?)",
+            params![hash(key.as_bytes()), FIRM_INVITE, person, expires, issuer],
+        )?;
+        Ok(true)
+    }
+
+    pub fn cancel_firm_invite(conn: &Connection, person: &str, key: &str) -> Result<()> {
+        conn.execute(
+            "DELETE FROM credentials WHERE id = ? AND owner = ? AND kind = ?",
+            params![hash(key.as_bytes()), person, FIRM_INVITE],
+        )?;
+        Ok(())
+    }
+
+    pub fn enroll_firm(
+        conn: &Connection,
+        key: &str,
+        now: i64,
+        approved: impl FnOnce(&str, &str) -> bool,
+    ) -> Result<Option<String>> {
+        let invitation = conn.query_row(
+            "SELECT owner, invited_by FROM credentials WHERE id = ? AND kind = ? AND expires > ?",
+            params![hash(key.as_bytes()), FIRM_INVITE, now],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        ).optional()?;
+        let Some((person, issuer)) = invitation else {
+            return Ok(None);
+        };
+        if !Self::firm_eligible(conn, &person)? || !approved(&person, &issuer) {
+            return Ok(None);
+        }
+        Self::retire_firm_invites(conn, &person)?;
+        Ok(Some(person))
+    }
+
     pub fn issue_web(conn: &Connection, key: &str, person: &str, expires: i64) -> Result<()> {
         conn.execute(
-            "INSERT INTO credentials (id,kind,owner,client,expires) VALUES (?,'web',?,'',?)",
-            params![hash(key.as_bytes()), person, expires],
+            "INSERT INTO credentials (id,kind,owner,client,expires) VALUES (?,?,?,'',?)",
+            params![hash(key.as_bytes()), WEB_KIND, person, expires],
         )?;
         Ok(())
     }
 
     pub fn end_web(conn: &Connection, key: &str) -> Result<()> {
         conn.execute(
-            "DELETE FROM credentials WHERE id = ? AND kind = 'web'",
-            [hash(key.as_bytes())],
+            "DELETE FROM credentials WHERE id = ? AND kind = ?",
+            params![hash(key.as_bytes()), WEB_KIND],
         )?;
         Ok(())
     }
 
     pub fn end(conn: &Connection, person: &str) -> Result<()> {
+        Self::retire_firm_invites(conn, person)?;
         conn.execute("DELETE FROM credentials WHERE owner = ?", [person])?;
         super::friends::records::cancel(conn, person)
     }
@@ -216,9 +304,25 @@ impl Store {
         .optional()
     }
 
-    pub fn consume_invitation(conn: &Connection, key: &str, now: i64) -> Result<Option<String>> {
-        conn.query_row("DELETE FROM credentials WHERE id = ? AND kind = 'invite' AND expires > ? RETURNING owner",
+    pub fn invitation_owner(conn: &Connection, key: &str, now: i64) -> Result<Option<String>> {
+        conn.query_row("SELECT owner FROM credentials WHERE id = ? AND kind IN ('person-invite','invite') AND expires > ?",
             params![hash(key.as_bytes()), now], |r| r.get(0)).optional()
+    }
+
+    pub fn consume_invitation(
+        conn: &Connection,
+        key: &str,
+        now: i64,
+        for_browser: bool,
+    ) -> Result<Option<(String, bool)>> {
+        conn.query_row(
+            "DELETE FROM credentials WHERE id = ? AND expires > ?
+             AND (kind = 'person-invite' OR (kind = 'invite' AND NOT ?))
+             RETURNING owner, kind = 'person-invite'",
+            params![hash(key.as_bytes()), now, for_browser],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
     }
 }
 

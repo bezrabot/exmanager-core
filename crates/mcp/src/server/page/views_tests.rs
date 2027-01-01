@@ -70,7 +70,7 @@ fn sample() -> Book {
 }
 
 fn show(tab: Tab) -> String {
-    let page = Page::new(&sample(), &me(), NOW).unwrap();
+    let page = Page::new(&sample(), &me(), NOW);
     matters(tab, &page, NOW, 180, |_| Some("rev".into()))
 }
 
@@ -89,7 +89,7 @@ fn today_puts_the_nearest_due_first_and_folds_ideas() {
 #[test]
 fn projects_show_the_tree_with_its_progress() {
     let html = show(Tab::Project);
-    assert!(html.contains("<b>Dacha</b><span>0 из 3</span>"), "{html}");
+    assert!(html.contains("<span>0 из 3</span>"), "{html}");
     assert!(html.contains("class=wait") && html.contains("Отдельные дела"));
     assert!(html.contains("&lt;&amp;&quot;&#39;&gt;") && html.contains(" done\""));
 }
@@ -101,4 +101,78 @@ fn people_show_both_sides() {
         html.contains("test-b вам") && html.contains("Вы: test-b"),
         "{html}"
     );
+}
+
+#[test]
+fn card_and_project_tree_only_show_visible_relationships() {
+    let mut book = sample();
+    put(&mut book, "branch", matter("Prepare garden", Some("p")));
+    put(&mut book, "open-child", matter("Mark beds", Some("branch")));
+    put(
+        &mut book,
+        "done-child",
+        matter("Measure plot", Some("branch")),
+    );
+    let other = PersonId("test-b".into());
+    let hidden = add(
+        &book,
+        &other,
+        "hidden-id".into(),
+        matter("Hidden title", None),
+    )
+    .unwrap();
+    apply(&mut book, &hidden);
+    // Links may be loaded from files even when their other end is private.
+    use exmanager_core::matters::MatterId;
+    for m in &mut book.matters {
+        match m.id.0.as_str() {
+            "p" => m.within = Some(MatterId("hidden-id".into())),
+            "branch" => {
+                m.waits_for = ["a", "hidden-id"]
+                    .map(|id| Wait::Matter(MatterId(id.into())))
+                    .to_vec()
+            }
+            "done-child" => m.state = State::Done,
+            "b" => m.waits_for.push(Wait::Matter(MatterId("branch".into()))),
+            "hidden-id" => {
+                m.within = Some(MatterId("branch".into()));
+                m.waits_for.push(Wait::Matter(MatterId("branch".into())));
+            }
+            _ => {}
+        }
+    }
+
+    let page = Page::new(&book, &me(), NOW);
+    let tree = matters(Tab::Project, &page, NOW, 180, |_| Some("rev".into()));
+    assert!(tree.contains("<details class=branch") && tree.contains("<ul class=branches>"));
+    assert!(tree.contains("ждёт: Send the plan"));
+    assert!(tree.contains("href=\"/?tab=project&amp;matter=branch\">Prepare garden</a>"));
+
+    let card = card(Tab::Project, &page, "branch", NOW, 180, |_| {
+        Some("rev".into())
+    })
+    .unwrap();
+    assert!(card.contains("aria-label=\"Путь к делу\"") && card.contains(">Dacha</a>"));
+    for (heading, title) in [
+        ("Сначала", "Send the plan"),
+        ("Внутри · 1 из 2", "Measure plot"),
+        ("Потом откроется", "Buy boards"),
+    ] {
+        let section = card
+            .split_once(heading)
+            .unwrap()
+            .1
+            .split("</section>")
+            .next()
+            .unwrap();
+        assert!(section.contains(title), "{heading}: {section}");
+    }
+    assert!(card.contains("Это дело ждёт") && card.contains("Mark beds"));
+    assert!(card.contains(">Закрыть дело</button>") && card.contains("value=\"rev\""));
+    assert!(card.contains("href=\"/?tab=project\">К списку</a>"));
+    assert!(card.contains("matter=done-child"));
+    for html in [tree, card] {
+        assert!(!html.contains("Hidden title") && !html.contains("hidden-id"));
+        assert!(!html.contains("<script") && !html.contains("style="));
+    }
 }

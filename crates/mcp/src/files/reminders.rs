@@ -1,13 +1,16 @@
 //! Build suggestions from the caller's book, then claim before returning them.
 
-use super::{Opened, SET_ASIDE_NOTICE};
-use crate::book::{Book, Refusal};
+use super::{Opened, SET_ASIDE_NOTICE, plan};
+use crate::book::{self, Book, Change, Edit, Refusal};
 use exmanager_core::Millis;
+use exmanager_core::matters::State;
 use exmanager_core::occasions::{AgentId, Decision, Standing};
 use exmanager_core::people::PersonId;
 use exmanager_core::say::{Contacts, Input, Kind, Say, Settings, what_to_say_now};
 use matters_in_files::RecordedOccasion;
+use matters_in_files::batch::{Replacement, read_json};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const DAY: Millis = 86_400_000;
@@ -67,6 +70,24 @@ fn suggestions(
     })
 }
 
+// Preview only the promise itself, never its source, project path or other parties.
+fn outside_draft(
+    matter: &exmanager_core::matters::Matter,
+    say: &Say,
+    now: Millis,
+) -> Option<Value> {
+    (say.kind == Kind::Ask && say.due.is_some_and(|due| due < now)).then(|| {
+        json!({
+            "id": say.occasion.matter, "reason": say.occasion.reason, "to": say.to,
+            "confirm_by": say.confirm_by, "due": say.due,
+            "text": format!(
+                "Здравствуйте! Напоминаю о нашей договорённости: «{}». Срок уже прошёл. Подскажите, пожалуйста, когда можно ожидать результат? Спасибо!",
+                matter.title
+            ),
+        })
+    })
+}
+
 // The standing itself is the durable in-app message. There is no separate
 // delivery write that could succeed while recording the send fails.
 fn inbox(book: &Book, person: &PersonId, records: Vec<RecordedOccasion>) -> Value {
@@ -103,7 +124,73 @@ fn inbox(book: &Book, person: &PersonId, records: Vec<RecordedOccasion>) -> Valu
     json!({ "reminders": inbox.into_iter().map(|(_, row)| row).collect::<Vec<_>>() })
 }
 
+fn reminder_marker(actor: &PersonId, tap: &str) -> Result<std::path::PathBuf, Refusal> {
+    if tap.is_empty() || tap.len() > 160 {
+        return Err(Refusal::Invalid("invalid reminder tap key".into()));
+    }
+    let digest = Sha256::digest(tap.as_bytes());
+    Ok(plan::private(actor)
+        .map_err(plan::refused)?
+        .join(".history")
+        .join(format!("telegram-tap-{digest:x}.json")))
+}
+
 impl Opened<'_> {
+    pub(crate) fn close_from_reminder(
+        &mut self,
+        id: &str,
+        expected: Option<&str>,
+        change: Change,
+        tap: &str,
+    ) -> Result<Edit, Refusal> {
+        let Some(expected) = expected.filter(|_| {
+            change
+                == (Change {
+                    state: Some(State::Done),
+                    ..Change::default()
+                })
+        }) else {
+            return Err(Refusal::Invalid(
+                "a reminder tap only closes with if_revision".into(),
+            ));
+        };
+        let matter = book::find_visible(&self.book, self.person, id)?;
+        if matter.watcher != *self.person {
+            return Err(Refusal::NotAllowed(
+                "only the watcher can close from a reminder".into(),
+            ));
+        }
+        self.own_history()?;
+        let file = reminder_marker(self.person, tap)?;
+        let expected_receipt = json!([id, expected]);
+        if let Some(prior) =
+            read_json::<Value>(&self.files.root.join(&file)).map_err(plan::refused)?
+        {
+            if prior != expected_receipt {
+                return Err(Refusal::Invalid(
+                    "the tap was used with a different reminder".into(),
+                ));
+            }
+            return Ok(Edit::default());
+        }
+        if matter.state != State::Open
+            || self.revision(id)? != expected
+            || !book::open_children(&self.book, self.person, &matter.id).is_empty()
+        {
+            return Ok(Edit::default());
+        }
+        let edit = book::change(&self.book, self.person, id, change)?;
+        self.write_with_marker(
+            &edit,
+            Some(Replacement {
+                file,
+                before: None,
+                after: Some(expected_receipt.to_string()),
+            }),
+        )?;
+        Ok(edit)
+    }
+
     pub(crate) fn reminder_inbox(&mut self) -> Result<Value, Refusal> {
         let records = self.reminder_records()?;
         Ok(inbox(&self.book, self.person, records))
@@ -117,6 +204,30 @@ impl Opened<'_> {
             self.warnings.push(SET_ASIDE_NOTICE.into());
         }
         Ok(records.value)
+    }
+
+    pub(crate) fn counterparty_drafts(
+        &mut self,
+        agent: &AgentId,
+        now: Millis,
+    ) -> Result<Value, Refusal> {
+        let mut records = self.reminder_records()?;
+        // A restarted sender can read back its own claim; everybody else's
+        // live claims and all completed sends still suppress the draft.
+        records.retain(|record| {
+            !(record.occasion.reason.starts_with("ask:")
+                && matches!(&record.standing, Standing::Claimed { by, .. } if by == agent))
+        });
+        let rules = self.preferences()?.reminder_rules();
+        let mut drafts = vec![];
+        for say in suggestions(&self.book, self.person, records, now, rules) {
+            if say.confirm_by.as_ref() == Some(self.person) {
+                let matter =
+                    crate::book::find_visible(&self.book, self.person, &say.occasion.matter.0)?;
+                drafts.extend(outside_draft(matter, &say, now));
+            }
+        }
+        Ok(json!({"person": self.person, "drafts": drafts}))
     }
 
     pub(crate) fn reminders(
@@ -200,6 +311,27 @@ mod tests {
     use exmanager_core::occasions::Occasion;
     use exmanager_core::say::Kind;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_draft_needs_a_past_deadline_and_only_mentions_the_promise() {
+        let matter = crate::book::tests::matter("invented", "invented-owner", None);
+        let mut say = Say {
+            occasion: Occasion {
+                matter: matter.id.clone(),
+                reason: "ask:1970-01-01".into(),
+            },
+            to: PersonId("invented-outsider".into()),
+            kind: Kind::Ask,
+            confirm_by: Some(matter.watcher.clone()),
+            due: Some(5),
+        };
+        assert!(outside_draft(&matter, &say, 5).is_none());
+        let draft = outside_draft(&matter, &say, 6).unwrap();
+        assert!(draft["text"].as_str().unwrap().contains(&matter.title));
+        assert_eq!(draft["confirm_by"], "invented-owner");
+        say.kind = Kind::Overdue;
+        assert!(outside_draft(&matter, &say, 6).is_none());
+    }
 
     #[test]
     fn only_the_watchers_matters_and_todays_said_records_count() {
@@ -289,5 +421,30 @@ mod tests {
         );
         assert_eq!(shown["reminders"].as_array().unwrap().len(), 1);
         assert_eq!(shown["reminders"][0]["id"], "own");
+    }
+}
+
+#[cfg(test)]
+mod tap_tests {
+    use super::*;
+
+    #[test]
+    fn tap_marker_is_private_and_never_uses_provider_input_as_a_path() {
+        let person = PersonId("invented-orbit".into());
+        let marker = reminder_marker(&person, "../../invented").unwrap();
+        assert_eq!(
+            marker.parent().unwrap().to_str(),
+            Some("private/invented-orbit/.history")
+        );
+        assert!(
+            !marker
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("invented")
+        );
+        assert_ne!(marker, reminder_marker(&person, "other").unwrap());
+        assert!(reminder_marker(&person, "").is_err());
     }
 }

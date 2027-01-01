@@ -67,6 +67,8 @@ pub(super) struct ChangeArgs {
     pub(super) id: String,
     /// Refuse the write unless this revision from read_matter is still current.
     pub(super) if_revision: Option<String>,
+    /// Idempotency key for closing your own matter from a reminder, with if_revision.
+    pub(super) reminder_tap: Option<String>,
     pub(super) title: Option<String>,
     /// New due date, milliseconds since 1970 UTC.
     pub(super) due: Option<i64>,
@@ -179,6 +181,9 @@ pub(super) struct ReminderArgs {
     /// When true, only post the caller's own due reminders to their private inbox.
     #[serde(default)]
     pub(super) post_to_inbox: bool,
+    /// Preview only overdue counterparty letters for the watcher; never claim or send.
+    #[serde(default)]
+    pub(super) counterparty_drafts: bool,
 }
 
 impl ReminderArgs {
@@ -208,7 +213,8 @@ mod tests {
         assert!(
             ReminderArgs {
                 agent: " ".into(),
-                post_to_inbox: false
+                post_to_inbox: false,
+                counterparty_drafts: false,
             }
             .agent()
             .is_err()
@@ -216,7 +222,8 @@ mod tests {
         assert_eq!(
             ReminderArgs {
                 agent: "invented-one".into(),
-                post_to_inbox: false
+                post_to_inbox: false,
+                counterparty_drafts: false,
             }
             .agent()
             .unwrap(),

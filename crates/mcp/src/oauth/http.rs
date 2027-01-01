@@ -249,17 +249,9 @@ async fn authorize(oauth: OAuth, fields: Fields, headers: &HeaderMap, submit: bo
         } else {
             None
         };
-        let session_token = if key.is_some() {
-            match secret() {
-                Ok(token) => Some(token),
-                Err(_) => return unavailable(),
-            }
-        } else {
-            None
-        };
         let result = oauth.0.store.write(current, |tx| {
             let person = if let Some(key) = &key {
-                Store::owner(tx, key, "invite", current)?
+                Store::invitation_owner(tx, key, current)?
             } else if let Some(expected) = &use_session {
                 oauth
                     .web_owner(tx, headers, current)?
@@ -275,12 +267,17 @@ async fn authorize(oauth: OAuth, fields: Fields, headers: &HeaderMap, submit: bo
                 now: current,
                 redirect: Some(&redirect),
             };
-            let response = authorization(&registrar, ledger, request, Some(person.clone()))?;
+            let response = authorization(&registrar, ledger, request, Some(person))?;
             let mut web_cookie = None;
             if has_code(&response) {
-                if let (Some(key), Some(token)) = (&key, &session_token) {
-                    Store::consume_invitation(tx, key, current)?;
-                    web_cookie = Some(oauth.start_web(tx, headers, token, &person, current)?);
+                if let Some(key) = &key {
+                    let (owner, browser_allowed) =
+                        Store::consume_invitation(tx, key, current, false)?
+                            .ok_or(rusqlite::Error::InvalidQuery)?;
+                    if browser_allowed {
+                        let token = secret().map_err(|_| rusqlite::Error::InvalidQuery)?;
+                        web_cookie = Some(oauth.start_web(tx, headers, &token, &owner, current)?);
+                    }
                 }
                 if is_cimd {
                     Store::register(tx, &id, &client, current, true)?;
@@ -290,9 +287,12 @@ async fn authorize(oauth: OAuth, fields: Fields, headers: &HeaderMap, submit: bo
         });
         match result {
             Ok(Some((response, web_cookie))) => {
+                let used_invitation = key.is_some() && has_code(&response);
                 let mut response = oxide_response(response, &oauth.0.issuer);
-                if let Some(cookie) = web_cookie {
+                if used_invitation {
                     browser::clear_cookie(&oauth, &mut response);
+                }
+                if let Some(cookie) = web_cookie {
                     response.headers_mut().append(header::SET_COOKIE, cookie);
                 }
                 response

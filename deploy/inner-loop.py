@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from model_gateway import Gateway, GatewayStop
 from morning_delivery import morning_window, post_morning
+from telegram_reminders import pass_reminders
 
 INSTRUCTION = (
     "Find concrete commitments made by the author in one chat message. "
@@ -280,25 +281,32 @@ async def run_signed_in(fast, home, gateway, mode, key_file):
             })
             print(f"Posted {len(response['posted'])} private reminders.", flush=True)
 
-            morning_ok = True
+            delivery_ok = True
+            try:
+                counts = await pass_reminders(partial(call, client), home)
+                if counts and any(counts):
+                    print(f"Telegram reminders: {counts[0]} delivered; {counts[1]} matters closed.", flush=True)
+            except Exception:
+                delivery_ok = False
+                print("Telegram reminders need attention; check the private binding and receipts.", file=sys.stderr)
             try:
                 if await post_test_morning(partial(call, client), home, datetime.now(timezone.utc)):
                     print("Posted one private test morning message.", flush=True)
             except Exception:
-                morning_ok = False
+                delivery_ok = False
                 print("Test morning message failed; check the private test settings.", file=sys.stderr)
             try:
                 if await post_morning(partial(call, client), home, datetime.now(timezone.utc), morning_message):
                     print("Confirmed one morning message through UserIO.", flush=True)
             except Exception:
-                morning_ok = False
+                delivery_ok = False
                 print("UserIO morning delivery needs attention; check the private settings and receipt.", file=sys.stderr)
             if key_file is None:
                 print("No model gateway configured for this loop; pending chats stay queued.", flush=True)
-                return morning_ok
+                return delivery_ok
             with Gateway(gateway) as model_gateway:
                 review_ok = await review(client, app["reviewer"], model_gateway, key_file.read_text().strip())
-            return morning_ok and review_ok
+            return delivery_ok and review_ok
 
 
 async def review(client, reviewer, gateway, key):
