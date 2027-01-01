@@ -1,0 +1,9 @@
+[Unit]
+Description=Poll new private UserIO chat messages (%i)
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target
