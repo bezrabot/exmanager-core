@@ -1,6 +1,8 @@
 //! HTTP adapter for the first-party page. The caller comes solely from OAuth.
 
 mod chats;
+mod create;
+mod firm;
 mod model;
 mod render;
 mod views;
@@ -33,10 +35,12 @@ pub(super) fn routes(files: Files, oauth: OAuth, now: fn() -> Millis) -> Router 
         .route("/page.css", get(css))
         .route("/page/sign-in", post(sign_in))
         .route("/page/sign-out", post(sign_out))
+        .route("/page/new", get(create::show).post(create::save))
         .route("/page/close", post(close))
         .route("/page/undo", post(undo))
         .route("/page/settings", post(settings))
         .route("/page/chats", post(chats::edit))
+        .route("/page/firm/invite", post(firm::invite))
         .layer(DefaultBodyLimit::max(16_384))
         .layer(axum::middleware::from_fn_with_state(web.clone(), boundary))
         .with_state(web)
@@ -113,6 +117,7 @@ struct Selection {
     tab: Tab,
     #[serde(default)]
     notice: render::Notice,
+    matter: Option<String>,
 }
 
 async fn index(
@@ -131,22 +136,29 @@ async fn index(
         };
         let preferences = opened.preferences();
         let now = (web.now)();
-        let body = if selection.tab == Tab::Settings {
+        let body = if selection.tab == Tab::Settings && selection.matter.is_none() {
             render::settings(preferences.as_ref().ok())
+        } else if selection.tab == Tab::Firm && selection.matter.is_none() {
+            let candidates = firm::invite_candidates(&web, &opened, now);
+            firm::view(&opened.book, &person, now, &candidates)
         } else {
-            let Ok(page) = model::Page::new(&opened.book, &person, now) else {
-                return unavailable();
-            };
-            views::matters(
-                selection.tab,
-                &page,
-                now,
-                preferences.as_ref().map_or(0, |p| p.offset_min),
-                |id| opened.revision(id).ok(),
-            )
+            let page = model::Page::new(&opened.book, &person, now);
+            let offset = preferences.as_ref().map_or(0, |p| p.offset_min);
+            let revision = |id: &str| opened.revision(id).ok();
+            if let Some(id) = &selection.matter {
+                let Some(body) = views::card(selection.tab, &page, id, now, offset, revision)
+                else {
+                    return problem(StatusCode::NOT_FOUND, "Дело не найдено.");
+                };
+                body
+            } else {
+                views::matters(selection.tab, &page, now, offset, revision)
+            }
         };
         let chat_controls = opened.chats();
-        let body = if selection.tab == Tab::Settings {
+        let body = if selection.matter.is_some() {
+            body
+        } else if selection.tab == Tab::Settings {
             body + &chats::manage(chat_controls.as_ref().ok())
         } else {
             // The chat list is not part of the MCP matter feed or any model input.
@@ -177,8 +189,15 @@ async fn sign_in(
     headers: HeaderMap,
     Form(form): Form<Invitation>,
 ) -> Response {
-    blocking(
-        move || match web.oauth.web_login(&form.invitation, &headers) {
+    blocking(move || {
+        // Keep the data check and first sign-in together. The lock order is
+        // the same as issuance: files first, then the authorization store.
+        let guard = web.files.lock().ok();
+        match web
+            .oauth
+            .web_login(&form.invitation, &headers, |id, issuer| {
+                guard.is_some() && firm::approve_redemption(&web, id, issuer)
+            }) {
             Ok(Some(cookie)) => ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response(),
             Ok(None) => (
                 StatusCode::BAD_REQUEST,
@@ -188,8 +207,8 @@ async fn sign_in(
             )
                 .into_response(),
             Err(_) => unavailable(),
-        },
-    )
+        }
+    })
     .await
 }
 
@@ -201,10 +220,10 @@ async fn sign_out(State(web): State<Web>, headers: HeaderMap) -> Response {
     .await
 }
 
-async fn command(
+async fn command<T: AsRef<str>>(
     web: Web,
     headers: HeaderMap,
-    run: impl FnOnce(&mut crate::files::Opened<'_>) -> Result<&'static str, Refusal> + Send + 'static,
+    run: impl FnOnce(&mut crate::files::Opened<'_>) -> Result<T, Refusal> + Send + 'static,
 ) -> Response {
     blocking(move || {
         let person = match web.oauth.web_person(&headers) {
@@ -222,7 +241,7 @@ async fn command(
             .load(&person)
             .and_then(|mut opened| run(&mut opened))
         {
-            Ok(target) => Redirect::to(target).into_response(),
+            Ok(target) => Redirect::to(target.as_ref()).into_response(),
             Err(error) => refusal(error),
         }
     })

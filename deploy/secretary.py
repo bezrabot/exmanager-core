@@ -43,6 +43,7 @@ INSTRUCTION = (
 )
 
 
+from counterparty_reminders import review_chat, validate_config as validate_reminders
 from morning_delivery import _matching_draft
 from userio_reader import audio_attachment, call as _userio_call, fetch as _fetch
 
@@ -288,7 +289,7 @@ def _normalize(message):
     }
 
 
-def _read_chat(userio, chat_config):
+def _read_chat(userio, chat_config, limit=HISTORY_LIMIT):
     """One chat read; the shape of a diagnostic test chat differs from Telegram."""
     chat = chat_config["conversation_id"]
     if chat_config.get("diagnostic"):
@@ -298,11 +299,14 @@ def _read_chat(userio, chat_config):
     })
     history = userio("userio.messenger.history", {
         "account_ref": chat_config["account_ref"], "conversation_id": chat,
-        "limit": HISTORY_LIMIT,
+        "limit": limit,
     })
+    messages = history.get("messages") or []
     return {"ok": bool(target.get("ok") and history.get("ok")),
-            "chat": target.get("chat") or {},
-            "messages": [_normalize(m) for m in history.get("messages") or []]}
+            "chat": target.get("chat") or {}, "history": messages,
+            "history_scoped": (history.get("conversation_id") == chat
+                               and history.get("account_ref") == chat_config["account_ref"]),
+            "messages": [_normalize(m) for m in messages]}
 
 
 def _chat_identity(batch, chat, chat_config):
@@ -425,6 +429,15 @@ async def run_pass(home, mcp_factory, userio, model, *, binary, data):
     state = _load_state(home)
     reconcile_claims(home, userio, state)
     answered = kept = failed = 0
+    reminders = None
+    try:
+        settings = json.loads((home / "counterparty-reminders.json").read_text())
+        validate_reminders(settings, config)
+        reminders = settings
+    except FileNotFoundError:
+        pass  # The watcher has not opted in.
+    except (OSError, ValueError):
+        failed += 1
     async with mcp_factory(home) as mcp:
         view = await mcp("list_matters", {})
         if view.get("person") != config["person"]:
@@ -432,13 +445,25 @@ async def run_pass(home, mcp_factory, userio, model, *, binary, data):
         matters = [m for m in view.get("matters", []) if m.get("state") == "open"]
         for chat_config in config["chats"]:
             chat = chat_config["conversation_id"]
+            reviewing = reminders is not None and chat == reminders["secretary_chat"]
             try:
-                batch = await asyncio.to_thread(_read_chat, userio, chat_config)
+                batch = await asyncio.to_thread(_read_chat, userio, chat_config,
+                                                100 if reviewing else HISTORY_LIMIT)
             except Exception:
                 failed += 1
                 continue
             if not _chat_identity(batch, chat, chat_config) or not _reply_allowed(userio, chat_config):
                 continue
+            consumed = set()
+            if reviewing:
+                try:
+                    consumed = await review_chat(
+                        reminders, mcp, userio, batch, state.setdefault("reminder_decisions", {}),
+                        lambda: _write_entry(home / "secretary-state.json", state),
+                    )
+                except Exception:
+                    failed += 1
+                    continue  # Do not feed possible approval replies to the model.
             chat_state = state["chats"].setdefault(chat, {})
             if chat_state.get("cursor") is None:
                 chat_state["cursor"] = int(chat_config.get("start_at") or 0) - 1
@@ -457,6 +482,8 @@ async def run_pass(home, mcp_factory, userio, model, *, binary, data):
                     fresh.append(old)
             fresh.sort(key=lambda m: (m.get("received_at"), str(m.get("message_id"))))
             for message in fresh:
+                if message.get("message_id") in consumed:
+                    continue
                 message["_chat"] = chat
                 message["_account_ref"] = chat_config.get("account_ref")
                 message["_diagnostic"] = bool(chat_config.get("diagnostic"))

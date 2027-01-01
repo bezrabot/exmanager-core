@@ -17,7 +17,8 @@ FOLDER/
   shared/                     # only the current files of matters with viewers
   directory/people/           # person Markdown records
   directory/groups/           # group Markdown records
-  directory/memberships.json  # optional memberships
+  directory/memberships.json  # optional memberships: member, manager, admin
+  directory/web-onboarding.json # optional list of IDs approved for first web sign-in
 ```
 
 The OAuth person ID is the vault directory name and must be a plain
@@ -30,6 +31,19 @@ no matter text. No revision, pending write, or private publication is
 stored in `shared`. An older standalone store with `shared/.history` must
 be migrated into authorized vaults before serving; MCP refuses it. Keep vaults and the server data root accessible only
 to the service/authorized local operators, not to HTTP clients.
+
+To delegate first browser sign-in to a group administrator, the operator
+provisions a new directory person, an active \`member\` membership and an
+empty vault, then adds the person ID to \`directory/web-onboarding.json\`
+(a JSON array of person ID strings). Only use this list for new people, not
+for account recovery. The web form refuses accounts with prior credentials,
+nonempty or unavailable vaults, or access to existing shared matters. Do not
+pre-share matters with a pending account. Once the person has signed in, the
+administrator cannot issue another link for that ID, even after sign-out
+or revocation. Keep using the operator's regular sign-in workflow for existing
+accounts, managers, administrators and MCP. Removing an ID from the list
+blocks redemption while it is absent; revoke or replace the link to cancel
+it permanently. Keep the approved list separate from Git like the directory.
 
 Share or unshare using `change_matter`, not by editing the watcher or
 viewers in YAML. A cross-folder move durably prepares both versions in
@@ -345,15 +359,15 @@ UserIO); вернуть её можно обратным переносом. У�
 
 Укажите токен именно этого человека, с правом чтения его событий и получения
 разрешённых сообщений и вложений. Не используйте чужой или общий токен.
-Команду можно запускать по расписанию от процесса, которому доверено личное
-хранилище. Она обрабатывает одну страницу событий за запуск:
-
-\`\`\`sh
-python3 /path/to/bin/current/chats_from_userio.py INVENTED-ID --data /path/to/data
-\`\`\`
-
-В первом запуске коннектор запоминает текущую позицию, не читая историю.
-Последующие запуски читают только новые события. Для незнакомого чата
+Скрипт `deploy/exmanager.sh install` устанавливает пользовательские таймеры
+только для хранилищ с этим файлом. При первом запуске таймер запоминает текущую
+позицию в UserIO и время включения, не читая историю. После этого он проверяет
+одну страницу новых входящих событий примерно каждые две минуты. Сообщения
+с датой не позже включения пропускаются, даже если UserIO добавил их позднее.
+Появляется не больше пяти новых вопросов в сутки по UTC. После пятого
+вопроса незавершённая страница событий остаётся в UserIO до следующих суток.
+При повторе страницы уже показанный вопрос не добавляется заново.
+Для незнакомого чата
 ExManager сразу создаёт одну запись в категории «Новые» и показывает один
 вопрос на личной странице с делами. Пока вы не ответили, повторные события
 и перезапуск не создают новых вопросов. При желании измените категорию и
@@ -379,13 +393,20 @@ ExManager сразу создаёт одну запись в категории 
 
 Нужна версия UserIO с опросом \`events/poll\` для \`message.received\`
 ([UserIO #226](https://github.com/megamen32/universal-userio/pull/226)).
-Старые методы опроса возвращают текст сразу, поэтому коннектор не использует
-их даже при недоступности нового метода. Если вызов не удался, повторите
+До включения запросите у личного подключения UserIO начальную позицию
+(\`events/poll\` с \`cursor: null\`). Он должен завершиться успешно и не вернуть
+ни одного события. Если запрос не поддерживается или личному токену он
+недоступен, не включайте таймер. Старые методы опроса возвращают текст сразу,
+поэтому коннектор не использует их даже при недоступности нового метода. Если вызов не удался, повторите
 запуск с тем же курсором. В журнал выводятся только общие счётчики и
 указание повторить запуск, а записи и ссылки остаются в личном хранилище.
 
-Чтобы отключить коннектор, остановите его запуск по расписанию. Чтобы
-начать с текущей позиции, уберите файл \`chats-userio-cursor.json\` в
+Чтобы отключить коннектор для одного человека, уберите `chats-userio.json`
+в закрытую резервную копию, затем выполните `systemctl --user disable --now
+exmanager-core-chats@INVENTED-ID.timer` и `systemctl --user stop
+exmanager-core-chats@INVENTED-ID.service`. `deploy/exmanager.sh rollback`
+возвращает таймеры и код предыдущего релиза, не удаляя согласия, находки
+или счётчик вопросов. Чтобы начать с текущей позиции, уберите файл \`chats-userio-cursor.json\` в
 закрытую резервную копию. Его можно вернуть, чтобы повторить опрос с
 прежней позиции: уже принятые сообщения повторно не попадут в находки.
 При смене подключения UserIO не переносите курсор от старого подключения.

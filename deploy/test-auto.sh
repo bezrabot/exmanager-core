@@ -17,11 +17,15 @@ for r in aaaaaaaaaaaa bbbbbbbbbbbb cccccccccccc; do
     chmod +x "$project/bin/releases/$r/exmanager-mcp"
 done
 for r in bbbbbbbbbbbb cccccccccccc; do
-    cp "$project/deploy"/exmanager-core-inner-loop@.* "$project/bin/releases/$r/"
+    cp "$project/deploy"/exmanager-core-inner-loop@.* "$project/deploy"/exmanager-core-chats@.* "$project/bin/releases/$r/"
 done
 loop_home=$HOME/.local/state/exmanager-core/inner-loop/invented_owner
 mkdir -p "$loop_home"
 touch "$loop_home/fast-agent.yaml" "$loop_home/enabled"
+private=$project/var/state/exmanager/data/private
+mkdir -p "$private/invented_owner" "$private/invented_other"
+touch "$private/invented_owner/chats-userio.json"
+chat_unit=$HOME/.config/systemd/user/exmanager-core-chats@.timer
 unit=$HOME/.config/systemd/user/exmanager-core-inner-loop@.timer
 legacy=$HOME/.config/systemd/user/exmanager-core-inner-loop@invented_owner.timer
 mkdir -p "$(dirname "$legacy")"
@@ -48,6 +52,9 @@ auto
 [ "$(readlink "$unit")" = "$project/bin/current/exmanager-core-inner-loop@.timer" ]
 [ ! -L "$legacy" ]
 grep -q -F 'enable --now exmanager-core-inner-loop@invented_owner.timer' "$HOME/systemctl.log"
+[ "$(readlink "$chat_unit")" = "$project/bin/current/exmanager-core-chats@.timer" ]
+grep -q -F 'enable --now exmanager-core-chats@invented_owner.timer' "$HOME/systemctl.log"
+! grep -q -F 'exmanager-core-chats@invented_other.timer' "$HOME/systemctl.log"
 
 echo cccccccccccccccc > "$HOME/newest"
 if auto; then echo "a silent release was accepted" >&2; exit 1; fi
@@ -61,6 +68,8 @@ echo bbbbbbbbbbbbbbbb > "$HOME/newest"
 auto
 [ "$(current)" = releases/aaaaaaaaaaaa ]
 [ ! -L "$unit" ]
+[ ! -L "$chat_unit" ]
+grep -q -F 'stop exmanager-core-chats@*.timer' "$HOME/systemctl.log"
 sh "$project/deploy/exmanager.sh" rollback
 [ "$(current)" = releases/bbbbbbbbbbbb ]
 [ -e "$unit" ]

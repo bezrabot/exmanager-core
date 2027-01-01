@@ -5,6 +5,10 @@ use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use url::Url;
+#[path = "oauth/browser_session.rs"]
+mod browser_session;
+#[path = "oauth/new_matter.rs"]
+mod new_matter;
 
 const CALLBACK: &str = "https://example.test/connector/callback";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -206,26 +210,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         assert_eq!(params["iss"], issuer);
         params["code"].clone()
     };
-    let mcp_web_cookie = login
-        .headers()
-        .get_all("set-cookie")
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find_map(|value| {
-            value
-                .strip_prefix("exmanager-web=")
-                .map(|_| value.split(';').next().unwrap())
-        })
-        .expect("an invitation spent on MCP also signs the person into the web page");
-    assert_eq!(
-        http.get(format!("{issuer}/account"))
-            .header("Cookie", mcp_web_cookie)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
+    browser_session::check_admin_consent(&http, &issuer, &login).await;
     let first = code(login);
     assert_eq!(consent(&invitation).await.unwrap().status(), 400);
     let exchange = |code: &str, verifier: &str, audience: &str| {
@@ -473,7 +458,27 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
     );
 
     let id = matter["changed"][0]["id"].as_str().unwrap();
-    let revision = html
+    let open_card = |id: &str| {
+        http.get(&page)
+            .query(&[("tab", "project"), ("matter", id)])
+            .header("Cookie", web_cookie)
+            .send()
+    };
+    let card = open_card(id).await.unwrap();
+    assert_eq!(card.status(), 200);
+    let card = card.text().await.unwrap();
+    assert!(card.contains("<h1>Make a paper model</h1>"));
+    assert!(card.contains("Внутри · 0 из 0"), "{card}");
+    let hidden_card = open_card("other-secret-case").await.unwrap();
+    let missing_card = open_card("missing-case").await.unwrap();
+    assert_eq!(hidden_card.status(), 404);
+    assert_eq!(hidden_card.status(), missing_card.status());
+    assert_eq!(
+        hidden_card.text().await.unwrap(),
+        missing_card.text().await.unwrap()
+    );
+    new_matter::check(&http, &issuer, web_cookie, access, id).await;
+    let revision = card
         .split_once("name=revision value=\"")
         .unwrap()
         .1
@@ -607,13 +612,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
     let own = invite_app().await;
     assert_eq!(sign_in(&own).await.unwrap().status(), 400);
     let approved = consent(&own).await.unwrap();
-    assert!(
-        approved
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .all(|value| { !value.to_str().unwrap().starts_with("exmanager-web=") })
-    );
+    browser_session::check_app_consent(&approved);
     let own_code = code(approved);
     assert_eq!(
         exchange(&own_code, VERIFIER, &resource)
