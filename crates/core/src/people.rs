@@ -39,6 +39,7 @@ pub struct Group {
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Member,
+    Manager,
     Admin,
 }
 
@@ -77,8 +78,10 @@ pub fn with_groups_above<'a>(directory: &'a Directory, group: &'a GroupId) -> Ve
     path
 }
 
-fn holds(membership: &Membership, now: Millis) -> bool {
-    membership.since <= now && membership.until.is_none_or(|until| now < until)
+impl Membership {
+    pub fn holds(&self, now: Millis) -> bool {
+        self.since <= now && self.until.is_none_or(|until| now < until)
+    }
 }
 
 /// The role a person has in `home`, or `None` for somebody from outside.
@@ -94,10 +97,10 @@ pub fn role_in(
     directory
         .memberships
         .iter()
-        .filter(|membership| membership.person == *person && holds(membership, now))
+        .filter(|membership| membership.person == *person && membership.holds(now))
         .filter_map(|membership| {
-            if membership.role == Role::Admin && above.contains(&&membership.group) {
-                return Some(Role::Admin);
+            if membership.role != Role::Member && above.contains(&&membership.group) {
+                return Some(membership.role);
             }
             with_groups_above(directory, &membership.group)
                 .contains(&home)
@@ -161,6 +164,22 @@ mod tests {
         assert_eq!(role(&firm(), "anna", "sales", 20), Some(Role::Admin));
         assert_eq!(role(&firm(), "anna", "firm", 20), Some(Role::Member));
         assert_eq!(role(&firm(), "ivan", "sales", 20), None);
+    }
+
+    #[test]
+    fn a_manager_leads_their_subtree_not_siblings_or_parents() {
+        let mut directory = firm();
+        directory.groups.push(group("local", Some("sales")));
+        directory.groups.push(group("support", Some("firm")));
+        let mut lead = joined("lead", "sales", Role::Manager);
+        lead.until = Some(30);
+        directory.memberships.push(lead);
+        assert_eq!(role(&directory, "lead", "local", 9), None);
+        assert_eq!(role(&directory, "lead", "local", 20), Some(Role::Manager));
+        assert_eq!(role(&directory, "lead", "sales", 20), Some(Role::Manager));
+        assert_eq!(role(&directory, "lead", "firm", 20), Some(Role::Member));
+        assert_eq!(role(&directory, "lead", "support", 20), None);
+        assert_eq!(role(&directory, "lead", "sales", 30), None);
     }
 
     #[test]

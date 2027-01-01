@@ -17,10 +17,11 @@ pub(super) enum Notice {
     Saved,
 }
 
-const TABS: [(Tab, &str, &str); 3] = [
+const TABS: [(Tab, &str, &str); 4] = [
     (Tab::Today, "/", "Сегодня"),
     (Tab::Project, "/?tab=project", "Проекты"),
     (Tab::Waiting, "/?tab=waiting", "Люди"),
+    (Tab::Firm, "/?tab=firm", "Команда"),
 ];
 
 pub(super) fn escape(text: &str) -> String {
@@ -139,10 +140,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frame_has_three_tabs_and_a_gear() {
+    fn frame_has_tabs_and_a_gear() {
         let html = dashboard(Tab::Today, Notice::Closed, false, "");
         assert!(
-            html.contains("Проекты") && html.contains("Люди") && html.contains("class=\"gear\"")
+            html.contains("Проекты")
+                && html.contains("Команда")
+                && html.contains("Люди")
+                && html.contains("class=\"gear\"")
         );
         assert!(html.contains("Дело закрыто.") && !html.contains("<script"));
     }

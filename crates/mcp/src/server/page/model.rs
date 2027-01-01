@@ -16,6 +16,7 @@ pub(super) enum Tab {
     Today,
     Project,
     Waiting,
+    Firm,
     Settings,
 }
 
@@ -25,6 +26,7 @@ impl Tab {
             Self::Today => "today",
             Self::Project => "project",
             Self::Waiting => "waiting",
+            Self::Firm => "firm",
             Self::Settings => "settings",
         }
     }
@@ -47,7 +49,7 @@ pub(super) struct Page {
     index: BTreeMap<String, usize>,
 }
 
-fn party(book: &Book, person: &PersonId, party: &Party) -> String {
+pub(super) fn party(book: &Book, person: &PersonId, party: &Party) -> String {
     match party {
         Party::Person(id) if id == person => "Вы".into(),
         Party::Person(id) => book
