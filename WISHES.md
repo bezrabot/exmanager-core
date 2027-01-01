@@ -42,6 +42,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 27. 1 January 2027: Turn on chat intake only for the owner, starting with new incoming messages and asking at most five new chat questions per day. Prove consent with an invented chat first. Do not send anything to chats.
 
+28. 31 December 2026: After the first invitation, let people sign in to the web page and authorize additional MCP clients with a passkey (such as Touch ID), or with an optional password, without asking for another link. Keep invitations for first entry and recovery, limit password attempts, and remove both credentials on revocation.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.
