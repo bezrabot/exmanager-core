@@ -453,7 +453,26 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
     );
 
     let id = matter["changed"][0]["id"].as_str().unwrap();
-    let revision = html
+    let open_card = |id: &str| {
+        http.get(&page)
+            .query(&[("tab", "project"), ("matter", id)])
+            .header("Cookie", web_cookie)
+            .send()
+    };
+    let card = open_card(id).await.unwrap();
+    assert_eq!(card.status(), 200);
+    let card = card.text().await.unwrap();
+    assert!(card.contains("<h1>Make a paper model</h1>"));
+    assert!(card.contains("Внутри · 0 из 0"));
+    let hidden_card = open_card("other-secret-case").await.unwrap();
+    let missing_card = open_card("missing-case").await.unwrap();
+    assert_eq!(hidden_card.status(), 404);
+    assert_eq!(hidden_card.status(), missing_card.status());
+    assert_eq!(
+        hidden_card.text().await.unwrap(),
+        missing_card.text().await.unwrap()
+    );
+    let revision = card
         .split_once("name=revision value=\"")
         .unwrap()
         .1

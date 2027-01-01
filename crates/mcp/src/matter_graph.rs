@@ -92,6 +92,14 @@ impl<'a> MatterGraph<'a> {
         })
     }
 
+    pub(crate) fn prerequisites(&self, id: &str) -> impl Iterator<Item = &'a Matter> {
+        self.link(id)
+            .into_iter()
+            .flat_map(|link| &link.after)
+            .filter_map(|key| self.get(key))
+            .map(|link| self.linked_matter(link))
+    }
+
     pub(crate) fn can_move_into(&self, id: &str, parent: &str) -> bool {
         let (Some(link), Some(parent)) = (self.link(id), self.link(parent)) else {
             return false;

@@ -1,11 +1,13 @@
 //! Work only with matters already visible to the caller.
 
-use crate::book::{Book, Refusal, find_visible};
-use crate::views::{self, Filter, MatterView};
+use crate::book::{Book, visible};
+use crate::matter_graph::MatterGraph;
+use crate::views::{MatterView, graph_view};
 use exmanager_core::Millis;
 use exmanager_core::matters::{Party, State, Wait};
 use exmanager_core::people::PersonId;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,6 +19,17 @@ pub(super) enum Tab {
     Settings,
 }
 
+impl Tab {
+    pub(super) fn query(self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Project => "project",
+            Self::Waiting => "waiting",
+            Self::Settings => "settings",
+        }
+    }
+}
+
 pub(super) struct Row {
     pub matter: MatterView,
     /// The signed-in person does it.
@@ -25,9 +38,14 @@ pub(super) struct Row {
     pub for_me: bool,
     pub promise: Option<(String, String)>,
     pub waits: Vec<String>,
+    pub prerequisites: Vec<String>,
+    pub children: Vec<String>,
 }
 
-pub(super) struct Page(pub Vec<Row>);
+pub(super) struct Page {
+    pub rows: Vec<Row>,
+    index: BTreeMap<String, usize>,
+}
 
 fn party(book: &Book, person: &PersonId, party: &Party) -> String {
     match party {
@@ -48,37 +66,28 @@ fn party(book: &Book, person: &PersonId, party: &Party) -> String {
 }
 
 impl Page {
-    pub(super) fn new(book: &Book, person: &PersonId, now: Millis) -> Result<Self, Refusal> {
-        let views = views::list(
-            book,
-            person,
-            &Filter {
-                all_states: true,
-                within: None,
-                held: None,
-            },
-            now,
-        )?;
+    pub(super) fn new(book: &Book, person: &PersonId, now: Millis) -> Self {
+        let graph = MatterGraph::new(visible(book, person));
         let mut rows = Vec::new();
-        for matter in views {
-            let full = find_visible(book, person, &matter.id)?;
+        for full in graph.matters() {
+            let matter = graph_view(&graph, person, full, now);
             let open = full.state == State::Open;
-            let waits: Vec<_> = full
-                .waits_for
+            let prerequisites: Vec<_> = graph.prerequisites(&matter.id).collect();
+            let waits = prerequisites
                 .iter()
-                .filter_map(|wait| match wait {
-                    Wait::Matter(id) => find_visible(book, person, &id.0)
-                        .ok()
-                        .filter(|m| m.state == State::Open)
-                        .map(|m| format!("ждёт: {}", m.title)),
+                .filter(|m| m.state == State::Open)
+                .map(|m| format!("ждёт: {}", m.title))
+                .chain(full.waits_for.iter().filter_map(|wait| match wait {
                     Wait::Until(at) if *at > now => Some(format!("Ждём до {}.", date(*at, 0))),
                     Wait::AnswerFrom(id) => Some(format!(
                         "Ждём ответа. Кто должен ответить: {}.",
                         party(book, person, &Party::Person(id.clone()))
                     )),
-                    Wait::Until(_) => None,
-                })
+                    _ => None,
+                }))
                 .collect();
+            let mut children = graph.children_of(&matter.id);
+            children.sort_by(|a, b| (&a.title, &a.id.0).cmp(&(&b.title, &b.id.0)));
             let promise = (open && full.doer != full.needed_by).then(|| {
                 (
                     party(book, person, &full.needed_by),
@@ -91,6 +100,8 @@ impl Page {
                 for_me: full.needed_by == Party::Person(person.clone()),
                 promise,
                 waits,
+                prerequisites: prerequisites.iter().map(|m| m.id.0.clone()).collect(),
+                children: children.iter().map(|m| m.id.0.clone()).collect(),
             });
         }
         let path = |row: &Row| {
@@ -102,7 +113,16 @@ impl Page {
                 .collect::<Vec<_>>()
         };
         rows.sort_by_cached_key(path);
-        Ok(Self(rows))
+        let index = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.matter.id.clone(), i))
+            .collect();
+        Self { rows, index }
+    }
+
+    pub(super) fn row(&self, id: &str) -> Option<&Row> {
+        self.index.get(id).map(|&i| &self.rows[i])
     }
 }
 
@@ -160,14 +180,14 @@ mod tests {
             Wait::Until(42),
         ];
         let can = |row: &Row| row.matter.startable && row.matter.open_sub_matters == 0;
-        let before = Page::new(&book, &person, 41).unwrap();
-        assert_eq!(before.0.len(), 2);
-        assert!(before.0.iter().all(|row| !can(row)));
-        assert_eq!(before.0[1].matter.path[0].id, "root");
-        assert_eq!(before.0[1].waits.len(), 1);
-        let ready = Page::new(&book, &person, 42).unwrap();
-        assert!(!can(&ready.0[0]));
-        assert!(can(&ready.0[1]));
+        let before = Page::new(&book, &person, 41);
+        assert_eq!(before.rows.len(), 2);
+        assert!(before.rows.iter().all(|row| !can(row)));
+        assert_eq!(before.rows[1].matter.path[0].id, "root");
+        assert_eq!(before.rows[1].waits.len(), 1);
+        let ready = Page::new(&book, &person, 42);
+        assert!(!can(&ready.rows[0]));
+        assert!(can(&ready.rows[1]));
         assert_eq!(party(&book, &person, &Party::Person(other)), "test-b");
     }
 
