@@ -154,6 +154,7 @@ fn said_persists_text_and_late_answer_and_never_shares_undo() {
         due: None,
         source: None,
         state: State::Open,
+        herder: None,
         waits_for: vec![],
     };
     records.create(&Document::new(record)).unwrap();

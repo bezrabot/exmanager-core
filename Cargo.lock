@@ -767,6 +767,7 @@ dependencies = [
  "chrono",
  "exmanager-core",
  "getrandom 0.4.4",
+ "hmac",
  "http",
  "matters-in-files",
  "oxide-auth",
@@ -784,6 +785,7 @@ dependencies = [
  "uuid",
  "voice-messages",
  "webauthn-rs",
+ "work-graph",
 ]
 
 [[package]]
@@ -3461,6 +3463,11 @@ dependencies = [
  "hybrid-array",
  "primefield",
 ]
+
+[[package]]
+name = "work-graph"
+version = "0.1.0"
+source = "git+https://github.com/megamen32/agent-herder.git?rev=29d4ceb235020e1d21c8979a81ad33c8627247d5#29d4ceb235020e1d21c8979a81ad33c8627247d5"
 
 [[package]]
 name = "writeable"

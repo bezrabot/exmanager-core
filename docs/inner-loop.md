@@ -62,12 +62,26 @@ their approved chat messages.
    ```
 
    Use the installed MCP URL and provision the person's model credentials
-   in that home using FastAgent's normal provider setup. Run FastAgent
-   once interactively with that same home and server
-   (`"$LOOP_VENV/bin/fast-agent" --home "$LOOP_HOME" go -c "$LOOP_HOME/fast-agent.yaml" --servers exmanager`).
-   Complete [ExManager sign-in](sign-in.md) as this person and check that
-   the OAuth session is persisted by FastAgent's keyring and available to
-   the systemd user service. The loop needs no other person's access.
+   in that home using FastAgent's normal provider setup. Sign the home in
+   with an invitation from the same environment the passes run in, because
+   the keyring of the systemd user service is what they read:
+
+   ```sh
+   WORKER="$PWD/bin/current/inner-loop.py"
+   GATEWAY="$HOME/.local/state/exmanager-core/model-gateway"
+   deploy/exmanager.sh invite INVENTED-ID | systemd-run --user --quiet --pipe --wait --collect \
+     -p WorkingDirectory="$LOOP_HOME" -p UMask=0077 \
+     "$LOOP_VENV/bin/python" "$WORKER" "$LOOP_HOME" --gateway "$GATEWAY" --sign-in
+   ```
+
+   This plays the person at [ExManager sign-in](sign-in.md) from the server
+   and keeps the refresh token in the keyring, so every later pass renews the
+   sign-in by itself. An access token alone lasts ten minutes; a pass that
+   reports `MCP sign-in is required` has lost its refresh token (a revoked
+   person, or thirty days without a pass) and needs this command again. Run
+   it for one home at a time and never while a pass is running: reusing a
+   spent refresh token ends that sign-in. The loop needs no other person's
+   access.
 
 2. To review chats, set up [the model gateway](#token-usage-and-limits)
    and the private \`gateway.key\`. Without it the loop still handles
@@ -213,6 +227,54 @@ the original draft and reconcile delivery in UserIO before taking further
 action; do not delete the claim or create a replacement to get around an
 uncertain send. Move \`morning-delivery.json\` out of the home to stop Telegram
 delivery without stopping the private reminder inbox.
+
+## UserIO secretary
+
+An opted-in home can also answer people who write to the UserIO manager from
+their own Telegram accounts (wish 16). A user timer starts a pass about every
+30 seconds; the pass reads only the configured direct chats, one by one, with
+\`userio.channels.read\`, and never touches any other chat. The person is
+identified by the private settings, never by the message text.
+
+For every new incoming message the pass claims the message id once in the
+private home, records the matter over the same signed-in MCP session as the
+loop, and answers in the same chat with \`userio.messages.prepare\` and a
+confirmed send. A claimed message is never sent twice: an interrupted pass
+reconciles its claim against the draft receipt before anything goes out
+again. Voice messages are transcribed only on the configured transcription
+server; a failed recognition keeps the original in the home and is answered
+with a note instead. Without a working model the message still gets an
+answer that it arrived and is kept. The journal and stdout carry counts
+only; message text never reaches logs or the repository.
+
+The private \`secretary.json\` in the home turns the secretary on; moving it
+out stops the passes:
+
+\`\`\`json
+{
+  "person": "invented-orbit",
+  "timezone": "Europe/Moscow",
+  "endpoint": "https://userio.example",
+  "token_file": "/private/userio-token",
+  "model_base": "https://model-provider.example/v1",
+  "model": "invented-model",
+  "model_key_file": "/private/model-key",
+  "transcription": {"base": "https://speech.example/v1", "model": "invented-speech", "key_file": "/private/speech-key"},
+  "chats": [{"conversation_id": "conv_invented_test", "account_ref": "telegram:123", "start_at": 1798721447}]
+}
+\`\`\`
+
+The endpoint and token are the same UserIO bearer as morning delivery uses.
+Each chat must be a stored direct Telegram conversation of the configured
+account. \`start_at\` (unix seconds) is optional: without it the pass answers
+only messages that arrive after the first one, with it also everything sent
+from that moment on. The model route must be one the person agreed to; its
+key file stays private, and the model sees only that person's matters. Both
+the secretary pass and the inner-loop pass take \`secretary.lock\` in the
+home: two sessions of one home must never refresh the sign-in together
+(see the refresh token rule above). Enable the units with
+\`sh deploy/exmanager.sh install\` after adding \`secretary.json\`; the timer
+starts only for homes that have the file.
 
 ## Disable or replace
 

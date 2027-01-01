@@ -97,7 +97,11 @@ def _userio_call(config, name, arguments):
 
 
 def _matching_draft(result, chat, text):
-    draft = result.get("draft") or {}
+    # messages.prepare answers flat; send and draft.status answer with "draft".
+    draft = result.get("draft") or ({
+        "id": result["draft_id"], "conversation_id": result.get("conversation_id"),
+        "body": result.get("body"), "attachment_upload_ids": result.get("expected_attachments"),
+    } if result.get("draft_id") else {})
     if (not result.get("ok") or not draft.get("id")
             or draft.get("conversation_id") != chat or draft.get("body") != text
             or draft.get("attachment_upload_ids")):

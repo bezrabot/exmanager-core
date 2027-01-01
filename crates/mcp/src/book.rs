@@ -3,6 +3,7 @@
 //! applied and taken back. A matter the caller may not see is refused exactly
 //! like one that does not exist.
 
+use crate::matter_graph::MatterGraph;
 use exmanager_core::Millis;
 use exmanager_core::matters::{Matter, MatterId, Party, State, Wait, may_see};
 use exmanager_core::people::{Directory, PersonId};
@@ -70,6 +71,13 @@ impl std::fmt::Display for Refusal {
     }
 }
 
+pub(crate) fn visible<'a>(
+    book: &'a Book,
+    caller: &'a PersonId,
+) -> impl Iterator<Item = &'a Matter> + 'a {
+    book.matters.iter().filter(move |m| may_see(m, caller))
+}
+
 pub fn find_visible<'a>(
     book: &'a Book,
     caller: &PersonId,
@@ -79,6 +87,91 @@ pub fn find_visible<'a>(
         .iter()
         .find(|matter| matter.id.0 == id && may_see(matter, caller))
         .ok_or_else(|| Refusal::NotFound(id.to_owned()))
+}
+
+/// Who holds the work of a matter, seen from one person. The one who needs it
+/// does it themselves unless somebody else took it or was handed it: that
+/// state is free to take, a matter another person does is not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holding {
+    /// The caller does it.
+    Mine,
+    /// Another named person does it.
+    Theirs(PersonId),
+    /// Nobody else holds it, so the caller may take it.
+    Free,
+}
+
+pub fn holding(matter: &Matter, caller: &PersonId) -> Holding {
+    match &matter.doer {
+        Party::Person(who) if who == caller => Holding::Mine,
+        Party::Person(who) => {
+            if matches!(&matter.needed_by, Party::Person(needed) if needed == who) {
+                Holding::Free
+            } else {
+                Holding::Theirs(who.clone())
+            }
+        }
+        Party::Group(_) => Holding::Free,
+    }
+}
+
+fn held_by(matter: &Matter) -> String {
+    match &matter.doer {
+        Party::Person(who) => format!("{} holds this matter", who.0),
+        Party::Group(id) => format!("group {} does this matter", id.0),
+    }
+}
+
+/// One action on who does a matter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Take {
+    /// The caller becomes the doer.
+    Hold,
+    /// The caller gives the work back to whoever needs it.
+    Release,
+    /// The watcher gives the work to one person who sees the matter.
+    HandTo(PersonId),
+}
+
+/// A person who sees the matter takes it, releases what they hold, or, as the
+/// watcher, hands it on. Holding nothing changes, so a repeated call is safe.
+pub fn take(book: &Book, caller: &PersonId, id: &str, action: Take) -> Result<Edit, Refusal> {
+    let before = find_visible(book, caller, id)?;
+    let mut after = before.clone();
+    match action {
+        Take::Hold => match holding(before, caller) {
+            Holding::Theirs(_) => return Err(Refusal::NotAllowed(held_by(before))),
+            _ => after.doer = Party::Person(caller.clone()),
+        },
+        Take::Release => {
+            if holding(before, caller) != Holding::Mine {
+                return Err(Refusal::NotAllowed(held_by(before)));
+            }
+            after.doer = before.needed_by.clone();
+        }
+        Take::HandTo(person) => {
+            if before.watcher != *caller {
+                return Err(Refusal::NotAllowed(
+                    "only the watcher of a matter hands it on".into(),
+                ));
+            }
+            if !may_see(before, &person) {
+                return Err(Refusal::NotAllowed(format!(
+                    "{} does not see this matter; share it first?",
+                    person.0
+                )));
+            }
+            after.doer = Party::Person(person);
+        }
+    }
+    if after == *before {
+        return Ok(Edit::default());
+    }
+    Ok(Edit {
+        matters: vec![(Some(before.clone()), after)],
+        ..Edit::default()
+    })
 }
 
 /// A new matter as the caller describes it. Empty parties mean the caller.
@@ -123,6 +216,7 @@ fn fresh(caller: &PersonId, id: String, title: String, within: Option<MatterId>)
         due: None,
         source: None,
         state: State::Open,
+        herder: None,
     }
 }
 
@@ -162,28 +256,16 @@ pub struct Change {
     pub waits_for: Option<Vec<Wait>>,
 }
 
-fn open_children<'a>(book: &'a Book, caller: &PersonId, id: &MatterId) -> Vec<&'a Matter> {
-    book.matters
-        .iter()
-        .filter(|m| m.within.as_ref() == Some(id) && m.state == State::Open && may_see(m, caller))
+pub(crate) fn open_children<'a>(
+    book: &'a Book,
+    caller: &'a PersonId,
+    id: &MatterId,
+) -> Vec<&'a Matter> {
+    MatterGraph::new(visible(book, caller))
+        .children_of(&id.0)
+        .into_iter()
+        .filter(|m| m.state == State::Open)
         .collect()
-}
-
-/// Whether `candidate` lies inside `matter` at any depth or is the matter.
-fn inside(book: &Book, candidate: &MatterId, matter: &MatterId) -> bool {
-    let mut seen = BTreeSet::new();
-    let mut next = Some(candidate);
-    while let Some(id) = next.filter(|id| seen.insert(*id)) {
-        if id == matter {
-            return true;
-        }
-        next = book
-            .matters
-            .iter()
-            .find(|m| m.id == *id)
-            .and_then(|m| m.within.as_ref());
-    }
-    false
 }
 
 pub fn change(book: &Book, caller: &PersonId, id: &str, change: Change) -> Result<Edit, Refusal> {
@@ -201,7 +283,8 @@ pub fn change(book: &Book, caller: &PersonId, id: &str, change: Change) -> Resul
             None => None,
             Some(target) => {
                 let target = find_visible(book, caller, target)?.id.clone();
-                if inside(book, &target, &before.id) {
+                // A private intermediate link must not change this answer.
+                if !MatterGraph::new(visible(book, caller)).can_move_into(id, &target.0) {
                     return Err(Refusal::Invalid(
                         "a matter cannot move into itself or its own sub-matter".into(),
                     ));
@@ -216,6 +299,11 @@ pub fn change(book: &Book, caller: &PersonId, id: &str, change: Change) -> Resul
                 "only the watcher of a matter shares it".into(),
             ));
         }
+        if before.herder.is_some() && !change.share_with.is_empty() {
+            return Err(Refusal::NotAllowed(
+                "a matter with private Herder work cannot be shared".into(),
+            ));
+        }
         after.viewers.extend(change.share_with.iter().cloned());
         for person in &change.unshare {
             after.viewers.remove(person);
@@ -227,13 +315,17 @@ pub fn change(book: &Book, caller: &PersonId, id: &str, change: Change) -> Resul
         after.waits_for = waits_for;
     }
     if let Some(state) = change.state {
-        let open = open_children(book, caller, &before.id);
-        if state != State::Open && !open.is_empty() {
-            let titles: Vec<&str> = open.iter().map(|m| m.title.as_str()).collect();
-            warnings.push(format!(
-                "closed with open sub-matters: {}",
-                titles.join("; ")
-            ));
+        if state != State::Open {
+            let titles: Vec<_> = open_children(book, caller, &before.id)
+                .into_iter()
+                .map(|m| m.title.as_str())
+                .collect();
+            if !titles.is_empty() {
+                warnings.push(format!(
+                    "closed with open sub-matters: {}",
+                    titles.join("; ")
+                ));
+            }
         }
         after.state = state;
     }

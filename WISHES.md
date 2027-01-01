@@ -24,6 +24,10 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 18. 31 December 2026: After the first invitation, let people sign in to the web page and authorize additional MCP clients with a passkey (such as Touch ID), or with an optional password, without asking for another link. Keep invitations for first entry and recovery, limit password attempts, and remove both credentials on revocation.
 
+19. 31 December 2026: Use the modern MCP protocol for subscriptions and matter events, long-running work, and asking the person from a tool when the client supports it. Keep all existing tools for older clients.
+
+20. 31 December 2026: People who write to the UserIO secretary from their own Telegram accounts can open a private ExManager matter and get a reply in the same chat, even if they have no AI app. Use the authenticated sender and the installed server's private directory to identify the person; do not create a matter or reply for an unknown account.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.
