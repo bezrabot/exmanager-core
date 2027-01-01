@@ -28,6 +28,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 20. 30 December 2026: Connect UserIO calls, starting with Telemost, to private finds that wait for the person’s yes. Tell everyone before recording, and transcribe the recording only on the configured server.
 
+21. 30 December 2026: Show overdue counterparty letters with the recipient and exact text in the watcher's own secretary chat. Send a letter only once, after the watcher explicitly says yes to that exact draft from their phone.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.
