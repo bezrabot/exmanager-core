@@ -89,3 +89,14 @@ a.t:hover,a.t:focus-visible{color:var(--acc);text-decoration-color:currentColor}
   .branches{margin-left:12px}
   .branches>li::before{top:32px;width:10px}
 }
+
+.create-action{display:inline-flex;align-items:center;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--acc);font-weight:700;font-size:14px;text-decoration:none}
+.create-action:hover,.create-action:focus-visible{text-decoration:underline}
+.matter-card .create-action{margin-top:8px}
+.new-matter{max-width:560px}
+.new-matter input,.new-matter select{display:block;width:100%;min-width:0;margin-top:6px;padding:10px 12px;min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;font-weight:400;font-size:16px}
+.new-matter h1{margin-top:8px}
+.created{margin-bottom:16px}
+.created [role=status]{margin-bottom:0}
+.created button:not(.ck){margin-top:8px}
+@media(max-width:760px){header{gap:10px}header .gear{margin-left:0}header .create-action{margin-left:auto}}

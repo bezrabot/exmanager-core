@@ -34,6 +34,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 23. 30 December 2026: Send reminders with buttons from a separate UserIO Telegram account via an inline helper bot. Try it first with invented matters in an isolated chat; one tap must change the matter only once.
 
+24. 31 December 2026: Add «+ Новое дело» to every phone tab and prefill «+ шаг внутри» and «+ что сделать после» from a matter card. Require only the result and offer optional parent, prerequisite, doer, beneficiary and due date in native fields without scripts. Use the same commands, visibility and undo as MCP. Show invented-data screenshots to claude-exmanager before merging.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.

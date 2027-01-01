@@ -1,6 +1,7 @@
 //! HTTP adapter for the first-party page. The caller comes solely from OAuth.
 
 mod chats;
+mod create;
 mod model;
 mod render;
 mod views;
@@ -33,6 +34,7 @@ pub(super) fn routes(files: Files, oauth: OAuth, now: fn() -> Millis) -> Router 
         .route("/page.css", get(css))
         .route("/page/sign-in", post(sign_in))
         .route("/page/sign-out", post(sign_out))
+        .route("/page/new", get(create::show).post(create::save))
         .route("/page/close", post(close))
         .route("/page/undo", post(undo))
         .route("/page/settings", post(settings))
@@ -206,10 +208,10 @@ async fn sign_out(State(web): State<Web>, headers: HeaderMap) -> Response {
     .await
 }
 
-async fn command(
+async fn command<T: AsRef<str>>(
     web: Web,
     headers: HeaderMap,
-    run: impl FnOnce(&mut crate::files::Opened<'_>) -> Result<&'static str, Refusal> + Send + 'static,
+    run: impl FnOnce(&mut crate::files::Opened<'_>) -> Result<T, Refusal> + Send + 'static,
 ) -> Response {
     blocking(move || {
         let person = match web.oauth.web_person(&headers) {
@@ -227,7 +229,7 @@ async fn command(
             .load(&person)
             .and_then(|mut opened| run(&mut opened))
         {
-            Ok(target) => Redirect::to(target).into_response(),
+            Ok(target) => Redirect::to(target.as_ref()).into_response(),
             Err(error) => refusal(error),
         }
     })

@@ -343,17 +343,19 @@ impl<F: Fn(&str) -> Option<String>> Ctx<'_, F> {
             .iter()
             .filter(|r| r.prerequisites.contains(&matter.id))
             .collect();
-        for (heading, empty, rows) in [
-            ("Сначала".into(), "Нет связанных дел.", before),
+        for (heading, empty, rows, action) in [
+            ("Сначала".into(), "Нет связанных дел.", before, None),
             (
                 format!("Внутри · {done} из {}", children.len()),
                 "Нет вложенных дел.",
                 children,
+                Some(("within", "+ шаг внутри")),
             ),
             (
                 "Потом откроется".into(),
                 "Другие дела не ждут это дело.",
                 after,
+                Some(("waits_for", "+ что сделать после")),
             ),
         ] {
             let _ = write!(html, "<section><h2>{heading}</h2>");
@@ -366,6 +368,13 @@ impl<F: Fn(&str) -> Option<String>> Ctx<'_, F> {
                     html.push_str("<p class=sub>У этих дел могут быть и другие условия.</p>");
                 }
                 let _ = write!(html, "<div class=card>{}</div>", self.rows(&rows));
+            }
+            if let Some((field, label)) = action {
+                html.push_str(&super::create::link(
+                    self.tab,
+                    Some((field, &matter.id)),
+                    label,
+                ));
             }
             html.push_str("</section>");
         }
