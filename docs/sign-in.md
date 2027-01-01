@@ -195,11 +195,63 @@ opens the public name once with `publish NAME PORT`, whose edge passes
 every path of that one name to the server and leaves the browser's
 `Origin` as it is.
 
-The server installs every green `main` by itself: the
+### Protected upgrades
+
+Install the single [`shared-rollout` binary](https://github.com/megamen32/agent-herder/tree/28bbe7925ee0ed0c1d10b27e2d4f73e793a529ff/deploy/shared-rollout)
+from a build host into `~/.local/bin` on the deployment host before the
+cutover. The user systemd manager must have lingering enabled. Do not copy
+the tool into an ExManager release. On a server with the legacy timer, fast
+forward the deployment checkout to this script between timer runs, before
+the timer sees a new green release. Reload the user manager after updating the
+unit file. Keep the current release running as the baseline. Only the very
+first install bootstraps without a previous running release.
+
 `exmanager-core-auto.timer` runs `deploy/exmanager.sh auto` every minute.
-A release whose public page or `/mcp` does not answer is taken back and not
-tried again; so is one removed by `rollback`. To try it again, delete its
-line from `.tmp/auto.skip`.
+Upgrades (including `install COMMIT` over a different running release) and
+manual `rollback` all use the shared tool's `folder` carrier. ExManager
+pauses the background timers and defers the switch if a pass is still
+active. The watcher switches `bin/current`, restarts MCP and checks the public
+page and the unauthenticated MCP challenge. Set `EXMANAGER_ROLLOUT_PROBE` in
+private `config/local.env` to the absolute path of an executable test
+transaction if one is available. It runs after those two HTTP checks, with
+no arguments, on both candidate and restored revisions. It must not depend
+on the initiating shell, expose any credentials or contact real users.
+
+Only the watcher restores a rejected release. ExManager reconciles the
+background unit templates and timers against the release the receipt
+confirms. A rejected release, or one removed by manual `rollback`, is not
+retried by the timer. To retry it, remove its line from `.tmp/auto.skip`.
+Keep both releases on disk and keep unit configuration and stored data
+compatible with them; the watcher does not roll back data.
+
+If a waiting deploy command is interrupted, read the run directory from
+`~/.local/state/exmanager-core/rollout/submission` and use
+`shared-rollout status RUN_DIRECTORY`. The next timer tick reads the
+receipt before doing anything else. For an unverified restoration, follow
+the shared tool's `recover RUN_DIRECTORY` procedure on that same run after
+checking its status. Do not start another rollout or edit `bin/current` by
+hand while the receipt is unresolved.
+
+### UserIO rollback pilot
+
+Use a separate deployment with its own unit namespace, data, auth and
+**test accounts only**. Configure its secretary for a virtual UserIO
+diagnostic conversation (`diagnostic: true`); confirm the conversation reports
+`source=diagnostic` and `account_ref=diagnostic`, with no real provider or
+phone route. Do not point the deployment at any live user's secretary or
+matter store.
+
+1. Install a good candidate through the shared watcher. Send one ordinary
+   synthetic text request and read back its virtual outgoing answer. Record
+   the exact answer with the accepted release revision.
+2. Stage a deliberately unhealthy candidate on that same isolated deployment.
+   Let the watcher restore the previous release, without a manual switch.
+   Read back the `Restored` receipt and restored revision before sending
+   another ordinary request with a fresh request ID. Record the second
+   answer with the restored revision and the receipt outcome.
+
+Keep the acceptance note private. Neither the ordinary HTTP probe nor the
+fake-watcher shell test is proof of these two diagnostic answers.
 
 ## Страница дел
 
