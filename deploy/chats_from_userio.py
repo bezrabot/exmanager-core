@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -17,6 +17,7 @@ from urllib.parse import quote, urlsplit
 
 import userio_reader
 
+DAILY_QUESTIONS = 5
 MAX_VOICE_BYTES = 20 * 1024 * 1024
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 CHANNELS = {"mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt",
@@ -72,6 +73,7 @@ class Pass:
     questions: int = 0
     events: int = 0
     more: bool = False
+    paused: bool = False
 
 
 class UserIO:
@@ -125,7 +127,7 @@ class Intake:
                      "--timeout-seconds", "180", "--max-bytes", str(MAX_VOICE_BYTES))
 
 
-def handle(event, userio, intake, origin):
+def handle(event, userio, intake, origin, since, gate_question):
     if event["name"] != "message.received":
         raise ValueError("Unexpected UserIO event")
     data = event["data"]
@@ -133,8 +135,11 @@ def handle(event, userio, intake, origin):
     mid = required(data, "message_id")
     if not re.fullmatch(r"conv_[A-Za-z0-9_-]+", chat):
         raise ValueError("Invalid UserIO chat id")
+    at = millis(required(data, "received_at"))
+    if at <= since:
+        return False
     link = source_link(origin, chat, mid)
-    gate = intake.gate(chat, link)
+    gate = gate_question(chat, link)
     if gate != "read":
         # The undecided row itself is the durable private question. Do not fetch any content.
         return gate == "ask"
@@ -166,15 +171,15 @@ def handle(event, userio, intake, origin):
             raise ValueError("Invalid voice payload size")
         intake.voice(chat, link, audio)
     elif isinstance(msg.get("body"), str) and msg["body"].strip():
-        intake.text(chat, link, required(data, "sender"), millis(required(data, "received_at")), msg["body"])
+        intake.text(chat, link, required(data, "sender"), at, msg["body"])
     return False
 
 
-def keep_cursor(path, cursor):
-    with NamedTemporaryFile(mode="w", dir=path.parent, prefix=".userio-cursor-", delete=False) as out:
+def keep_state(path, state):
+    with NamedTemporaryFile(mode="w", dir=path.parent, prefix=".userio-state-", delete=False) as out:
         temporary = Path(out.name)
         try:
-            json.dump(cursor, out)
+            json.dump(state, out)
             out.flush()
             os.fsync(out.fileno())
             os.replace(temporary, path)
@@ -187,7 +192,46 @@ def keep_cursor(path, cursor):
             temporary.unlink(missing_ok=True)
 
 
-def run_pass(data, person, binary, userio_factory=UserIO):
+class DailyLimit(Exception):
+    pass
+
+
+def count_today(state, day):
+    if state is None:
+        return 0
+    saved_day, count = state["day"], state["count"]
+    if (not isinstance(saved_day, str) or saved_day > day
+            or type(count) is not int or not 0 <= count <= DAILY_QUESTIONS):
+        raise ValueError("Invalid daily chat question budget")
+    return count if saved_day == day else 0
+
+
+def read_state(path):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+
+
+def limited_gate(path, gate, clock, chat, link):
+    day = clock().astimezone(timezone.utc).date().isoformat()
+    count = count_today(read_state(path), day)
+    if count == DAILY_QUESTIONS:
+        raise DailyLimit
+    # Reserve before calling the gate: the question may already be durable if
+    # the process is stopped or loses the CLI response. Don't refund on error.
+    keep_state(path, {"day": day, "count": count + 1})
+    outcome = gate(chat, link)
+    if outcome != "ask":
+        keep_state(path, {"day": day, "count": count})
+    return outcome
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def run_pass(data, person, binary, userio_factory=UserIO, *, clock=utc_now):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", person):
         raise ValueError("Invalid person id")
     vault = data / "private" / person
@@ -208,20 +252,30 @@ def run_pass(data, person, binary, userio_factory=UserIO):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # Verify the same vault that intake will use before making any UserIO call.
         intake.run("chats")
-        try:
-            cursor = json.loads(cursor_path.read_text())
-        except FileNotFoundError:
+        state = read_state(cursor_path)
+        if state is None or valid_cursor(state):
+            # A legacy plain cursor has no activation time. Rebaseline it
+            # rather than replaying a potentially old backlog.
             cursor = None
+            since = (clock() - EPOCH) // timedelta(milliseconds=1)
         else:
-            if not valid_cursor(cursor):
+            cursor, since = state["cursor"], state["since"]
+            if not valid_cursor(cursor) or type(since) is not int:
                 raise ValueError("Invalid stored UserIO cursor")
         userio = userio_factory(config)
         events, next_cursor, more = poll_page(userio.poll(cursor), cursor)
         result = Pass(events=len(events), more=more)
-        for event in events:
-            result.questions += handle(event, userio, intake, origin)
+        limit = partial(limited_gate, vault / "chats-userio-questions.json", intake.gate, clock)
+        try:
+            for event in events:
+                result.questions += handle(event, userio, intake, origin, since, limit)
+        except DailyLimit:
+            # Keep the page in UserIO until the next UTC day. Replaying a
+            # question or an already taken message is safe.
+            result.paused = True
+            return result
         if next_cursor != cursor:
-            keep_cursor(cursor_path, next_cursor)
+            keep_state(cursor_path, {"cursor": next_cursor, "since": since})
         return result
 
 
@@ -237,7 +291,9 @@ def main():
         # Even errors from UserIO and intake may include private data.
         parser.exit(1, "Не удалось завершить опрос UserIO. Повторите запуск с тем же курсором.\n")
     print(f"Событий: {result.events}. Новых запросов о чтении чата: {result.questions}.")
-    if result.more:
+    if result.paused:
+        print("Дневной лимит вопросов исчерпан. Опрос продолжится в следующие сутки по UTC.")
+    elif result.more:
         print("Есть ещё события. Повторите опрос.")
 
 

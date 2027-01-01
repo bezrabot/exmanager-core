@@ -80,6 +80,8 @@ loop_stop() {
     systemctl --user stop 'exmanager-core-secretary@*.service'
     systemctl --user stop 'exmanager-core-calls@*.timer'
     systemctl --user stop 'exmanager-core-calls@*.service'
+    systemctl --user stop 'exmanager-core-chats@*.timer'
+    systemctl --user stop 'exmanager-core-chats@*.service'
 }
 
 loop_units() {
@@ -87,7 +89,8 @@ loop_units() {
     stage=$PROJECT/bin/current
     for template in exmanager-core-inner-loop@.service exmanager-core-inner-loop@.timer \
         exmanager-core-secretary@.service exmanager-core-secretary@.timer \
-        exmanager-core-calls@.service exmanager-core-calls@.timer; do
+        exmanager-core-calls@.service exmanager-core-calls@.timer \
+        exmanager-core-chats@.service exmanager-core-chats@.timer; do
         installed=$user_units/$template
         target=$(readlink "$installed" || true)
         case "$target" in
@@ -100,7 +103,8 @@ loop_units() {
         for dir in "$user_units" "$user_units/timers.target.wants"; do
             for instance_link in "$dir"/exmanager-core-inner-loop@*."${template##*.}" \
                 "$dir"/exmanager-core-secretary@*."${template##*.}" \
-                "$dir"/exmanager-core-calls@*."${template##*.}"; do
+                "$dir"/exmanager-core-calls@*."${template##*.}" \
+                "$dir"/exmanager-core-chats@*."${template##*.}"; do
                 [ -L "$instance_link" ] && [ "$instance_link" != "$installed" ] || continue
                 case "$(readlink "$instance_link")" in
                     "$stage/$template"|"$PROJECT/deploy/$template"|"$PROJECT/bin/releases/"*/"$template")
@@ -120,6 +124,13 @@ loop_units() {
 }
 
 loop_start() {
+    if [ -f "$PROJECT/bin/current/exmanager-core-chats@.timer" ]; then
+        for vault in "$STATE/data/private/"*; do
+            [ -f "$vault/chats-userio.json" ] || continue
+            instance=$(systemd-escape --template=exmanager-core-chats@.timer "${vault##*/}")
+            systemctl --user enable --now "$instance" || return 1
+        done
+    fi
     [ -f "$PROJECT/bin/current/exmanager-core-inner-loop@.timer" ] || return 0
     for home in "${AUTH%/*}"/inner-loop/*; do
         [ -f "$home/enabled" ] && [ -f "$home/fast-agent.yaml" ] || continue

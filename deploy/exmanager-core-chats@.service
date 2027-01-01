@@ -1,0 +1,11 @@
+[Unit]
+Description=ExManager private UserIO chat intake (%i)
+After=exmanager-core-mcp.service
+ConditionPathExists=%h/agents-projects/exmanager-core/var/state/exmanager/data/private/%I/chats-userio.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/agents-projects/exmanager-core/bin/current/chats_from_userio.py %I --data %h/agents-projects/exmanager-core/var/state/exmanager/data
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=10min

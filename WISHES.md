@@ -40,6 +40,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 26. 30 December 2026: Give every employee their own assistant. Connect tools and machines through BezHands MCP and messengers through UserIO. One firm administrator assigns connections and machines per employee; employees can also add their own MCP connections without giving the administrator use of their credentials. Add missing events at the source.
 
+27. 1 January 2027: Turn on chat intake only for the owner, starting with new incoming messages and asking at most five new chat questions per day. Prove consent with an invented chat first. Do not send anything to chats.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.
