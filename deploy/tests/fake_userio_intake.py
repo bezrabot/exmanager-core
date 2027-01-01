@@ -30,11 +30,11 @@ ORIGIN = "https://userio.invalid"
 START = datetime(2026, 1, 2, tzinfo=timezone.utc)
 
 
-def event(chat, mid):
+def event(chat, mid, received_at="2026-01-02T03:04:05.321Z"):
     return {"name": "message.received", "data": {
         "conversation_id": chat, "message_id": mid, "sender": "Invented Sender",
         "source": "telegram", "account_ref": "telegram:123",
-        "received_at": "2026-01-02T03:04:05.321Z",
+        "received_at": received_at,
     }}
 
 
@@ -52,8 +52,9 @@ class FakeUserIO:
     def poll(self, cursor):
         self.cursors.append(cursor)
         rows = self.pages.get(cursor, [])
+        next_cursor = "10" if cursor is None else str(int(cursor) + bool(rows))
         return {"resultType": "complete", "events": rows, "hasMore": False,
-                "truncated": False, "cursor": {None: "10", "10": "11"}.get(cursor, "12")}
+                "truncated": False, "cursor": next_cursor}
 
     def call(self, tool, args):
         mid = args["message_id"]
@@ -252,8 +253,9 @@ class ConnectorTest(unittest.TestCase):
                         self.assertEqual(response.code, 303)
                     with page() as response:
                         self.assertNotIn("Разрешить чтение нового чата", response.read().decode())
-                    fake.pages["12"] = [event(UNKNOWN, "diagnostic")]
+                    fake.pages["12"] = [event(UNKNOWN, "diagnostic", "2026-01-02T03:05:00Z")]
                     self.assertEqual(run().questions, 0)
+                    self.assertEqual(run().questions, 0)  # next pass must not replay the message
                     self.assertEqual(fake.reads.count("diagnostic"), 1)
                     self.assertIn(b"Diagnostic body:", server.requests[-1][1])
                     diagnostic = [f for f in (vault / "finds").glob("*.md")
@@ -277,8 +279,7 @@ class ConnectorTest(unittest.TestCase):
                 "person": OWNER, "endpoint": ORIGIN,
             }))
             fake = FakeUserIO()
-            old = event("conv_old", "old")
-            old["data"]["received_at"] = "2026-01-01T23:59:59Z"
+            old = event("conv_old", "old", "2026-01-01T23:59:59Z")
             fake.pages["10"] = [old, *[event(f"conv_new_{i}", str(i)) for i in range(6)]]
             fake.pages["11"] = []
 
