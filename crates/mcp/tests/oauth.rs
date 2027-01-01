@@ -5,6 +5,8 @@ use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use url::Url;
+#[path = "oauth/new_matter.rs"]
+mod new_matter;
 
 const CALLBACK: &str = "https://example.test/connector/callback";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -463,7 +465,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
     assert_eq!(card.status(), 200);
     let card = card.text().await.unwrap();
     assert!(card.contains("<h1>Make a paper model</h1>"));
-    assert!(card.contains("Внутри · 0 из 0"));
+    assert!(card.contains("Внутри · 0 из 0"), "{card}");
     let hidden_card = open_card("other-secret-case").await.unwrap();
     let missing_card = open_card("missing-case").await.unwrap();
     assert_eq!(hidden_card.status(), 404);
@@ -472,6 +474,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         hidden_card.text().await.unwrap(),
         missing_card.text().await.unwrap()
     );
+    new_matter::check(&http, &issuer, web_cookie, access, id).await;
     let revision = card
         .split_once("name=revision value=\"")
         .unwrap()

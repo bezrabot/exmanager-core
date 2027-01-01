@@ -10,6 +10,7 @@ use std::fmt::Write;
 pub(super) enum Notice {
     #[default]
     None,
+    Created,
     Closed,
     ClosedWithSteps,
     Undone,
@@ -70,6 +71,9 @@ pub(super) fn dashboard(tab: Tab, notice: Notice, warning: bool, body: &str) -> 
     }
     let notice = match notice {
         Notice::None => "",
+        Notice::Created => {
+            r#"<div class=created><p role=status>Дело создано.</p><form method=post action="/page/undo"><button class=quiet>Отменить последнее изменение</button></form></div>"#
+        }
         Notice::Closed => "<p role=status>Дело закрыто.</p>",
         Notice::ClosedWithSteps => "<p role=status>Дело закрыто. В нём остались открытые шаги.</p>",
         Notice::Undone => "<p role=status>Последнее изменение отменено.</p>",
@@ -80,8 +84,9 @@ pub(super) fn dashboard(tab: Tab, notice: Notice, warning: bool, body: &str) -> 
     } else {
         ""
     };
+    let create = super::create::link(tab, None, "+ Новое дело");
     document(&format!(
-        r#"<header><div class="logo"><i></i>ExManager</div><nav aria-label="Разделы">{nav}</nav><a class="gear" href="/?tab=settings" aria-label="Настройки">⚙</a></header>{notice}{warning}{body}"#
+        r#"<header><div class="logo"><i></i>ExManager</div><nav aria-label="Разделы">{nav}</nav>{create}<a class="gear" href="/?tab=settings" aria-label="Настройки">⚙</a></header>{notice}{warning}{body}"#
     ))
 }
 
