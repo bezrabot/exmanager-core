@@ -14,7 +14,7 @@ use exmanager_core::matters::{Matter, may_see};
 use exmanager_core::occasions::{AgentId, Decision, Occasion};
 use exmanager_core::people::{Directory, Group, Person, PersonId};
 use matters_in_files::batch::{
-    Batch, Journal, Revision, clear_staged, ensure_dir, read_json, write_json,
+    Batch, Journal, Replacement, Revision, clear_staged, ensure_dir, read_json, write_json,
 };
 use matters_in_files::{Load, OccasionStore, Snapshot, Store, StoreError};
 use plan::{affected, conflict, key, matter_folder, owner, plan, private, refused};
@@ -311,19 +311,30 @@ impl Opened<'_> {
     }
 
     pub(crate) fn write(&mut self, edit: &Edit) -> Result<(), Refusal> {
+        self.write_with_marker(edit, None)
+    }
+
+    fn write_with_marker(
+        &mut self,
+        edit: &Edit,
+        marker: Option<Replacement>,
+    ) -> Result<(), Refusal> {
         if edit.matters.is_empty() && edit.finds.is_empty() {
             return Ok(());
         }
         let watcher = owner(self.person, edit)?;
         self.commit(watcher, |key| {
-            plan(
+            let mut batch = plan(
                 key,
                 &self.files.root,
                 self.person,
                 edit,
                 &self.matters,
                 &self.finds,
-            )
+            )?;
+            // Undo changes the matter back, not the fact that the tap was used.
+            batch.changes.extend(marker);
+            Ok(batch)
         })?;
         book::apply(&mut self.book, edit);
         Ok(())

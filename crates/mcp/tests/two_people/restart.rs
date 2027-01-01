@@ -551,3 +551,33 @@ async fn only_the_watcher_gets_an_unsent_draft_for_an_overdue_outside_matter() {
     stop.cancel();
     handle.await.unwrap();
 }
+
+#[tokio::test]
+async fn reminder_tap_survives_undo_without_closing_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let (url, stop, handle) = start_files(seed(temp.path())).await;
+    let mut anna = Client::connect(&url, ANNA_TOKEN, Protocol::New).await;
+    let (created, err, _) = anna
+        .tool("add_matter", json!({"title":"Invented beacon"}))
+        .await;
+    assert!(!err, "{created}");
+    let id = &created["changed"][0]["id"];
+    let (matter, err, _) = anna.tool("read_matter", json!({"id":id})).await;
+    assert!(!err, "{matter}");
+    let command = json!({
+        "id":id,"if_revision":matter["revision"],"state":"done","reminder_tap":"invented-tap"
+    });
+    let (closed, err, _) = anna.tool("change_matter", command.clone()).await;
+    assert!(!err, "{closed}");
+    assert_eq!(closed["changed"][0]["state"], "done");
+    let (undo, err, _) = anna.tool("undo_last", json!({})).await;
+    assert!(!err, "{undo}");
+    let (replay, err, _) = anna.tool("change_matter", command).await;
+    assert!(!err, "{replay}");
+    assert_eq!(replay["changed"], json!([]));
+    let (matter, err, _) = anna.tool("read_matter", json!({"id":id})).await;
+    assert!(!err, "{matter}");
+    assert_eq!(matter["state"], "open");
+    stop.cancel();
+    handle.await.unwrap();
+}

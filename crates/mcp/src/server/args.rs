@@ -67,6 +67,8 @@ pub(super) struct ChangeArgs {
     pub(super) id: String,
     /// Refuse the write unless this revision from read_matter is still current.
     pub(super) if_revision: Option<String>,
+    /// Idempotency key for closing your own matter from a reminder, with if_revision.
+    pub(super) reminder_tap: Option<String>,
     pub(super) title: Option<String>,
     /// New due date, milliseconds since 1970 UTC.
     pub(super) due: Option<i64>,

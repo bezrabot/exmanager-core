@@ -32,6 +32,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 22. 31 December 2026: Put the matter tree on the phone-first page. Tapping a title opens a card with the path to the project, what the matter waits for, its children with a done count, what waits for it, and a close button. Projects show the nested branches and waits without scripts. Hidden matters stay invisible.
 
+23. 30 December 2026: Send reminders with buttons from a separate UserIO Telegram account via an inline helper bot. Try it first with invented matters in an isolated chat; one tap must change the matter only once.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.
