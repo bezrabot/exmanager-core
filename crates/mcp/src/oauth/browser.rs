@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use std::collections::HashMap;
 
-fn page(inner: &str) -> Html<String> {
+pub(super) fn page(inner: &str) -> Html<String> {
     Html(format!(
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
@@ -164,7 +164,7 @@ pub(super) fn invalid_invitation() -> Response {
     )).into_response()
 }
 
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -172,7 +172,18 @@ fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-pub(super) fn consent(name: &str, redirect: &str, query: &HashMap<String, String>) -> Response {
+pub(super) fn invalid_session() -> Response {
+    (StatusCode::UNAUTHORIZED, page(
+        "<p lang=ru>Сеанс закончился или изменился. Вернитесь назад, обновите страницу и войдите снова.</p>",
+    )).into_response()
+}
+
+pub(super) fn consent(
+    name: &str,
+    redirect: &str,
+    query: &HashMap<String, String>,
+    person: Option<&str>,
+) -> Response {
     let inputs: String = query
         .iter()
         .map(|(key, value)| {
@@ -188,14 +199,25 @@ pub(super) fn consent(name: &str, redirect: &str, query: &HashMap<String, String
     };
     let origin = destination.origin().ascii_serialization();
     let Ok(policy) = HeaderValue::from_str(&format!(
-        "default-src 'none'; form-action 'self' {origin}; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self' {origin}; frame-ancestors 'none'; base-uri 'none'",
     )) else {
         return failure("invalid_request");
+    };
+    let session = match person {
+        Some(person) => format!(
+            r#"<form method="post" action="/authorize">{inputs}
+            <p>Вы вошли как <bdi>{person}</bdi>.</p>
+            <button type="submit" name="use_session" value="{person}">Разрешить доступ приложению</button>
+            </form>"#,
+            person = escape(person)
+        ),
+        None => super::account::SIGN_IN.into(),
     };
     ([(header::CONTENT_SECURITY_POLICY, policy)], page(&format!(
         r#"<p lang="en">Continue only if you started this connection. The app below will be able to work with your ExManager matters.</p>
             <p lang="ru">Продолжайте, только если вы сами начали подключение. Приложение ниже сможет работать с вашими делами в ExManager.</p>
             <p><b>{}</b><br><bdi>{}</bdi></p>
+            {session}
             <form method="post" action="/authorize" autocomplete="off">
             {inputs}
             <label for="invitation">Invitation link / Ссылка-приглашение</label>

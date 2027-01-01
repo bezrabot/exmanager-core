@@ -313,12 +313,13 @@ impl Store {
         key: &str,
         now: i64,
         for_browser: bool,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, bool)>> {
         conn.query_row(
             "DELETE FROM credentials WHERE id = ? AND expires > ?
-             AND (kind = 'person-invite' OR (kind = 'invite' AND NOT ?)) RETURNING owner",
+             AND (kind = 'person-invite' OR (kind = 'invite' AND NOT ?))
+             RETURNING owner, kind = 'person-invite'",
             params![hash(key.as_bytes()), now, for_browser],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
     }

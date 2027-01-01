@@ -5,6 +5,8 @@ use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use url::Url;
+#[path = "oauth/browser_session.rs"]
+mod browser_session;
 #[path = "oauth/new_matter.rs"]
 mod new_matter;
 
@@ -208,6 +210,7 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         assert_eq!(params["iss"], issuer);
         params["code"].clone()
     };
+    browser_session::check_admin_consent(&http, &issuer, &login).await;
     let first = code(login);
     assert_eq!(consent(&invitation).await.unwrap().status(), 400);
     let exchange = |code: &str, verifier: &str, audience: &str| {
@@ -587,23 +590,39 @@ async fn connector_signs_in_refreshes_and_loses_access_on_revocation() {
         200
     );
     // The person invites one more app of their own, without the administrator.
-    let own = json_body(
-        mcp(
-            &http,
-            &resource,
-            repeated["access_token"].as_str().unwrap(),
-            "tools/call",
-            json!({"name":"invite_another_app","arguments":{}}),
+    let invite_app = || async {
+        let result = json_body(
+            mcp(
+                &http,
+                &resource,
+                repeated["access_token"].as_str().unwrap(),
+                "tools/call",
+                json!({"name":"invite_another_app","arguments":{}}),
+            )
+            .await,
+            StatusCode::OK,
         )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
-    let own: Value =
-        serde_json::from_str(own["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    let own = own["link"].as_str().unwrap().to_owned();
+        .await;
+        let result: Value =
+            serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let link = result["link"].as_str().unwrap();
+        assert!(link.starts_with(&format!("{issuer}/signin#")));
+        link.to_owned()
+    };
+    let own = invite_app().await;
     assert_eq!(sign_in(&own).await.unwrap().status(), 400);
-    assert!(own.starts_with(&format!("{issuer}/signin#")));
+    let approved = consent(&own).await.unwrap();
+    browser_session::check_app_consent(&approved);
+    let own_code = code(approved);
+    assert_eq!(
+        exchange(&own_code, VERIFIER, &resource)
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(consent(&own).await.unwrap().status(), 400);
+    let own = invite_app().await;
 
     let last = code(consent(&admin(&["invite", &person.0])).await.unwrap());
     let tokens = json_body(

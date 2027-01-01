@@ -1,4 +1,5 @@
 //! MCP OAuth settings, identity lookup and administrator commands.
+pub(crate) mod account;
 mod browser;
 mod clients;
 pub(crate) mod http;

@@ -2,7 +2,7 @@
 use super::browser;
 use super::clients::{self, Authentication, ClientRegistrar};
 use super::store::{Ledger, Store};
-use super::{OAuth, RESOURCE_METADATA, SCOPE, SERVER_METADATA, now, valid_secret};
+use super::{OAuth, RESOURCE_METADATA, SCOPE, SERVER_METADATA, now, secret, valid_secret};
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
@@ -34,6 +34,9 @@ pub(crate) fn routes(oauth: OAuth) -> Router {
         .route("/token", post(token))
         .route("/signin", get(browser::invite_page).post(browser::stage))
         .route("/signin.js", get(browser::script))
+        .route("/account", get(super::account::settings))
+        .route("/account.js", get(super::account::script))
+        .route("/account/{*operation}", post(super::account::submit))
         .layer(DefaultBodyLimit::max(16_384))
         .layer(axum::middleware::from_fn(private_response))
         .with_state(oauth)
@@ -55,7 +58,7 @@ async fn private_response(request: axum::extract::Request, next: Next) -> Respon
     ]);
     response.headers_mut().entry(header::CONTENT_SECURITY_POLICY).or_insert(
         HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         ),
     );
     response
@@ -129,12 +132,13 @@ fn valid_verifier(value: &str) -> bool {
 
 async fn authorize_get(
     State(oauth): State<OAuth>,
+    headers: HeaderMap,
     query: Result<Query<Fields>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let Ok(Query(fields)) = query else {
         return failure("invalid_request");
     };
-    authorize(oauth, fields, None).await
+    authorize(oauth, fields, &headers, false).await
 }
 
 async fn authorize_post(
@@ -148,14 +152,15 @@ async fn authorize_post(
     if !browser::same_origin(&oauth, &headers) {
         return failure("invalid_request");
     }
-    authorize(oauth, fields, Some(&headers)).await
+    authorize(oauth, fields, &headers, true).await
 }
 
-async fn authorize(oauth: OAuth, fields: Fields, submit: Option<&HeaderMap>) -> Response {
+async fn authorize(oauth: OAuth, fields: Fields, headers: &HeaderMap, submit: bool) -> Response {
     let Some(mut query) = params(fields) else {
         return failure("invalid_request");
     };
     let pasted = query.remove("invitation");
+    let use_session = query.remove("use_session");
     let Some(id) = query.get("client_id").cloned() else {
         return failure("invalid_request");
     };
@@ -215,12 +220,23 @@ async fn authorize(oauth: OAuth, fields: Fields, submit: Option<&HeaderMap>) -> 
         ..Default::default()
     };
     let current = now();
-    if let Some(headers) = submit {
-        let Some(key) = browser::invitation_key(&oauth, pasted.as_deref(), headers) else {
-            return browser::invalid_invitation();
+    if submit {
+        let key = if use_session.is_none() {
+            browser::invitation_key(&oauth, pasted.as_deref(), headers)
+        } else {
+            None
         };
         let result = oauth.0.store.write(current, |tx| {
-            let Some(person) = Store::invitation_owner(tx, &key, current)? else {
+            let person = if let Some(key) = &key {
+                Store::invitation_owner(tx, key, current)?
+            } else if let Some(expected) = &use_session {
+                oauth
+                    .web_owner(tx, headers, current)?
+                    .filter(|owner| owner == expected)
+            } else {
+                None
+            };
+            let Some(person) = person else {
                 return Ok(None);
             };
             let ledger = Ledger {
@@ -229,23 +245,36 @@ async fn authorize(oauth: OAuth, fields: Fields, submit: Option<&HeaderMap>) -> 
                 redirect: Some(&redirect),
             };
             let response = authorization(&registrar, ledger, request, Some(person))?;
+            let mut web_cookie = None;
             if has_code(&response) {
-                Store::consume_invitation(tx, &key, current, false)?;
+                if let Some(key) = &key {
+                    let (owner, browser_allowed) =
+                        Store::consume_invitation(tx, key, current, false)?
+                            .ok_or(rusqlite::Error::InvalidQuery)?;
+                    if browser_allowed {
+                        let token = secret().map_err(|_| rusqlite::Error::InvalidQuery)?;
+                        web_cookie = Some(oauth.start_web(tx, headers, &token, &owner, current)?);
+                    }
+                }
                 if is_cimd {
                     Store::register(tx, &id, &client, current, true)?;
                 }
             }
-            Ok(Some(response))
+            Ok(Some((response, web_cookie)))
         });
         match result {
-            Ok(Some(response)) => {
-                let success = has_code(&response);
+            Ok(Some((response, web_cookie))) => {
+                let used_invitation = key.is_some() && has_code(&response);
                 let mut response = oxide_response(response, &oauth.0.issuer);
-                if success {
+                if used_invitation {
                     browser::clear_cookie(&oauth, &mut response);
+                }
+                if let Some(cookie) = web_cookie {
+                    response.headers_mut().append(header::SET_COOKIE, cookie);
                 }
                 response
             }
+            Ok(None) if use_session.is_some() => browser::invalid_session(),
             Ok(None) => browser::invalid_invitation(),
             Err(_) => unavailable(),
         }
@@ -258,7 +287,10 @@ async fn authorize(oauth: OAuth, fields: Fields, submit: Option<&HeaderMap>) -> 
             now: current,
             redirect: Some(&redirect),
         };
-        let page = browser::consent(&client.name, &redirect, &request.query);
+        let Ok(person) = oauth.web_owner(&conn, headers, current) else {
+            return unavailable();
+        };
+        let page = browser::consent(&client.name, &redirect, &request.query, person.as_deref());
         match authorization(&registrar, ledger, request, None) {
             Ok(response) if response.status == Status::Ok => page,
             Ok(response) => oxide_response(response, &oauth.0.issuer),
