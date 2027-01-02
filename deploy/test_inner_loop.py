@@ -84,7 +84,7 @@ class MorningCopy(unittest.TestCase):
         with self.assertRaises(ValueError):
             inner_loop.preview_time({**policy, "person": "ordinary"}, now)
 
-    def test_falls_back_to_waiting_advice_when_the_due_matter_is_blocked(self):
+    def test_names_only_the_focused_matter_even_when_blocked(self):
         now = datetime(2026, 12, 31, 7, tzinfo=timezone.utc)
         tasks = [matter("blocked", "Настроить маяк", due=int(now.timestamp() * 1000),
                         waits=["answer:invented-moon"])]
@@ -92,9 +92,8 @@ class MorningCopy(unittest.TestCase):
         second = inner_loop.morning_message(
             tasks, "invented-orbit", now + timedelta(days=1), first,
         )
-        self.assertIn("Настроить маяк", first["text"])
-        self.assertIn("мешает", first["text"])
-        self.assertNotEqual(first["text"], second["text"])
+        self.assertEqual(first["text"], "Доброе утро! «Настроить маяк».")
+        self.assertEqual(first["text"], second["text"])
         self.assertIsNone(inner_loop.morning_message(tasks, "invented-other", now, None))
 
 
@@ -137,5 +136,5 @@ class MorningInbox(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(len(note), 240)
                 self.assertNotIn("Чужое дело", note)
                 self.assertNotIn("Закрытое дело", note)
-                self.assertIn("«Разобрать запасные ярлыки» пока может подождать.", note)
+                self.assertNotIn("Разобрать запасные ярлыки", note)
             print("Two private test mornings (one note per day):", *notes, sep="\n")

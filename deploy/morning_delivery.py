@@ -5,10 +5,14 @@ import os
 import re
 import urllib.error
 import urllib.request
+from datetime import date
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
+
+
+REST_FILE = "morning-rest.json"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -19,6 +23,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def morning_window(policy, now):
     local = now.astimezone(ZoneInfo(policy["timezone"]))
     return local if 6 <= local.hour < 10 else None
+
+
+def morning_paused(home, person, now):
+    try:
+        rest = json.loads((home / REST_FILE).read_text())
+    except FileNotFoundError:
+        return False
+    if rest["person"] != person or rest["until"] is None:
+        return False
+    local = now.astimezone(ZoneInfo(rest["timezone"]))
+    return local.date() < date.fromisoformat(rest["until"])
 
 
 def _delivery_config(home):
@@ -142,6 +157,8 @@ async def post_morning(mcp, home, now, compose, connector=_userio_call):
         return await asyncio.to_thread(connector, config, tool, args)
 
     person, chat = config["person"], config["conversation_id"]
+    if morning_paused(home, person, now):
+        return False
     local = now.astimezone(ZoneInfo(config["timezone"]))
     inbox = home / "morning-inbox"
     entry = inbox / f"{local.date()}.json"

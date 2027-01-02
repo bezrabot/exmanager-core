@@ -16,7 +16,7 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import parse_qs, quote, urlsplit
 
 from model_gateway import Gateway, GatewayStop
-from morning_delivery import morning_window, post_morning
+from morning_delivery import morning_paused, morning_window, post_morning
 from telegram_reminders import pass_reminders
 
 INSTRUCTION = (
@@ -96,7 +96,7 @@ def morning_message(matters, person, now, previous):
             due_day if urgent else today, matter["id"] == previous_id,
             due_day is None, due_day or today, matter["id"],
         )
-        return rank, matter, due_day, blocked
+        return rank, matter
 
     candidates = [
         assess(matter)
@@ -106,45 +106,12 @@ def morning_message(matters, person, now, previous):
     if not candidates:
         return None
 
-    _, focus, due_day, blocked = min(candidates, key=lambda item: item[0])
+    _, focus = min(candidates, key=lambda item: item[0])
     title = " ".join(focus["title"].split())
     if len(title) > 76:
         title = title[:75] + "…"
 
-    if blocked:
-        voices = (
-            f"Доброе утро! В деле «{title}» сначала стоит понять, что мешает сдвинуться.",
-            f"Привет! С «{title}» не надо тянуть всё на себе. Для начала уточни, чего не хватает.",
-        )
-    elif due_day is not None and due_day < today:
-        voices = (
-            f"Доброе утро! «{title}» уже просрочено. Начни с одного шага, который приблизит к результату.",
-            f"Привет! Срок по делу «{title}» уже прошёл. Посмотри, что ещё реально сделать сегодня.",
-        )
-    elif due_day == today:
-        voices = (
-            f"Доброе утро! У «{title}» срок сегодня. Начни с этого, пока утро твоё.",
-            f"Привет! Сегодня срок по делу «{title}». Даже маленький шаг с утра поможет.",
-        )
-    else:
-        voices = (
-            f"Доброе утро! Я бы начал с «{title}». Один шаг уже будет движением вперёд.",
-            f"Привет! Выбери один посильный шаг по делу «{title}» — с него и начни.",
-        )
-
-    later = min(
-        (item["title"] for _, item, day, _ in candidates
-         if item["id"] != focus["id"] and day is None),
-        default=None,
-    )
-    tail = ""
-    if later:
-        later = " ".join(later.split())
-        if len(later) > 40:
-            later = later[:39] + "…"
-        tail = f" «{later}» пока может подождать."
-    voice = 1 - previous["voice"] if previous else 0
-    return {"id": focus["id"], "voice": voice, "text": voices[voice] + tail}
+    return {"id": focus["id"], "text": f"Доброе утро! «{title}»."}
 
 
 async def post_test_morning(mcp, home, now):
@@ -154,7 +121,7 @@ async def post_test_morning(mcp, home, now):
         return False
 
     local = preview_time(policy, now)
-    if local is None:
+    if local is None or morning_paused(home, policy["person"], now):
         return False
 
     inbox = home / "morning-test-inbox"
