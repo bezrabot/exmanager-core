@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import io
 import json
 import os
 import unittest
@@ -11,8 +12,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 
 import secretary
+from morning_delivery import post_morning
 
 PERSON = "invented-secretary"
 CHAT = "conv_invented_test"
@@ -90,6 +93,7 @@ class TestChat(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(args["request_id"].startswith("exmanager-secretary-"))
             self.diag_replies = getattr(self, "diag_replies", 0) + 1
             self.diag_seen.add(args["request_id"])
+            self.diag_body = args["body"]
             return {"ok": True, "duplicate": self.diag_replies > 1,
                     "request_id": args["request_id"]}
         if name == "userio.messenger.capabilities":
@@ -145,6 +149,7 @@ class TestChat(unittest.IsolatedAsyncioTestCase):
             self._chat_of_read = config_changes["chat_of_read"]
         return await secretary.run_pass(self.home, self.mcp_factory, self.userio,
                                         self.model, data=self.home / "data",
+                                        now=datetime(2027, 1, 1, 22, tzinfo=timezone.utc),
                                         binary=Path(os.environ.get("EXMANAGER_TEST_BINARY", "unused")))
 
     def mcp_factory(self, home):
@@ -380,14 +385,17 @@ class TestSecretaryPass(TestChat):
         self.assertEqual(failure["conversation_id"], CHAT)
         self.assertEqual({note["state"] for note in self.claims()}, {"sent"})
 
-    async def test_model_failure_answers_that_the_message_is_kept(self):
+    async def test_model_failure_says_no_matter_and_does_not_promise_retry(self):
         self.messages = [TEXT_MESSAGE]
         self.model = Mock(side_effect=RuntimeError("model down"))
         outcome = await self.one_pass()
         self.assertIn("kept without a matter 1", outcome)
         self.assertEqual(self.mcp_calls, [("list_matters", {})])
         body = list(self.drafts.values())[0]["body"]
-        self.assertIn("сохранил", body)
+        self.assertIn("Дело не создано", body)
+        self.assertNotIn("позже", body)
+        self.assertIn("answered 0", await self.one_pass())
+        self.assertEqual(self.model.call_count, 1)
 
     async def test_unusable_model_json_answers_that_the_message_is_kept(self):
         self.messages = [TEXT_MESSAGE]
@@ -432,6 +440,75 @@ class TestSecretaryPass(TestChat):
         self.assertIn("answered 1", outcome)
         sent = list(self.drafts.values())[0]
         self.assertEqual(sent["conversation_id"], OTHER_CHAT)
+
+    async def test_diagnostic_talk_survives_first_route_http_429(self):
+        self.messages = [dict(TEXT_MESSAGE, body="Привет, как настроение?")]
+        key = self.home / "invented-key"
+        key.write_text("invented-bearer")
+        routes = [dict(model_base=f"https://{host}.invalid/v1", model=host,
+                       model_key_file=str(key)) for host in ("limited", "backup")]
+        config = {k: v for k, v in CONFIG.items() if k not in routes[0]}
+        config.update(model_routes=routes, chats=[{"conversation_id": CHAT, "diagnostic": True}])
+        (self.home / "secretary.json").write_text(json.dumps(config))
+        reply = "Привет! Рад тебя слышать."
+        visited = []
+
+        def fetch(request, timeout):
+            request_body = json.loads(request.data)
+            visited.append(request_body)
+            if request_body["model"] == "limited":
+                raise HTTPError(request.full_url, 429, "invented-provider-detail", {}, None)
+            answer = {"reply": reply, "matter": None, "close": []}
+            return io.BytesIO(json.dumps({"choices": [{"message": {
+                "content": json.dumps(answer),
+            }}]}).encode())
+
+        self.model = secretary.ask_model
+        with patch.object(secretary, "_fetch", fetch), self.assertLogs("secretary", "WARNING") as logs:
+            outcome = await self.one_pass()
+        self.assertIn("answered 1", outcome)
+        self.assertEqual(self.diag_body, reply)
+        self.assertEqual(self.mcp_calls, [("list_matters", {})])
+        self.assertEqual([body["model"] for body in visited], ["limited", "backup"])
+        prompt = visited[1]["messages"]
+        self.assertIn("2027-01-02", prompt[1]["content"])
+        self.assertIn("Europe/Moscow", prompt[1]["content"])
+        self.assertIn("обычный разговор", prompt[0]["content"].lower())
+        self.assertIn("429", "\n".join(logs.output))
+        self.assertNotIn("invented-provider-detail", "\n".join(logs.output))
+
+    async def test_rest_command_pauses_morning_until_local_date_and_can_end_early(self):
+        (self.home / "morning-delivery.json").write_text(json.dumps({
+            **CONFIG, "conversation_id": CHAT, "account_ref": ACCOUNT,
+        }))
+        compose = Mock(return_value={"id": "m1", "text": "«Собрать макет»."})
+
+        async def deliver(now):
+            return await post_morning(self.mcp, self.home, now, compose,
+                                      lambda _, name, args: self.userio(name, args))
+
+        self.messages = [dict(TEXT_MESSAGE, body="Отдыхаю до 5.")]
+        await self.one_pass()
+        self.assertIn("05.01.2027", next(iter(self.drafts.values()))["body"])
+        self.assertFalse(await deliver(datetime(2027, 1, 4, 4, tzinfo=timezone.utc)))
+        compose.assert_not_called()
+        self.assertTrue(await deliver(datetime(2027, 1, 5, 4, tzinfo=timezone.utc)))
+
+        self.messages.append(dict(TEXT_MESSAGE, message_id="pause-again",
+                                  received_at=TEXT_MESSAGE["received_at"] + 1,
+                                  body="Отдыхаю до 2027-01-09"))
+        await self.one_pass()
+        morning = datetime(2027, 1, 6, 4, tzinfo=timezone.utc)
+        self.assertFalse(await deliver(morning))
+        self.messages.append(dict(TEXT_MESSAGE, message_id="resume",
+                                  received_at=TEXT_MESSAGE["received_at"] + 2,
+                                  body="Закончить отдых"))
+        await self.one_pass()
+        self.assertIn("возобнов", list(self.drafts.values())[-1]["body"].lower())
+        compose.return_value = {"id": "m2", "text": "«Покрасить макет»."}
+        self.assertTrue(await deliver(morning))
+        self.assertEqual(self.model_calls, [])
+        self.assertTrue(all(name == "list_matters" for name, _ in self.mcp_calls))
 
     async def test_diagnostic_chat_gets_one_deduplicated_answer(self):
         self.messages = [TEXT_MESSAGE]
@@ -586,8 +663,36 @@ class TestPureHelpers(unittest.TestCase):
 
     def test_fail_open_replies_name_what_happened(self):
         self.assertIn("расшифровать", secretary.kept_reply("voice").lower())
-        self.assertIn("записать", secretary.kept_reply("model").lower())
+        self.assertIn("осталось в чате", secretary.kept_reply("model").lower())
         self.assertIn("сохранил", secretary.kept_reply(None).lower())
+
+    def test_rest_dates_are_explicit_and_unrelated_talk_is_not_a_command(self):
+        today = datetime(2026, 12, 30).date()
+        self.assertEqual(secretary.rest_command("Отдыхаю до 5!", today).isoformat(), "2027-01-05")
+        self.assertEqual(secretary.rest_command("Я отдыхаю до 31", today).isoformat(), "2026-12-31")
+        self.assertIsNone(secretary.rest_command("Маяк отдыхает до 5", today))
+        for text in ("Отдыхаю до 32", "Отдыхаю до 2020-01-01", "Отдыхаю до 2027-02-31"):
+            self.assertEqual(secretary.rest_command(text, today), "invalid")
+        self.assertEqual(secretary.rest_command("Возобнови утренние напоминания.", today), "resume")
+
+    def test_model_route_fallback_only_for_transient_failures(self):
+        routes = list(range(2))
+        cases = [
+            (HTTPError("https://example.invalid", 503, "", {}, None), True),
+            (TimeoutError(), True),
+            (URLError(TimeoutError()), True),
+            (HTTPError("https://example.invalid", 401, "", {}, None), False),
+        ]
+        for error, retries in cases:
+            with self.subTest(error=error), patch.object(
+                    secretary, "_ask_route", side_effect=[error, "backup"],
+            ) as ask, self.assertLogs("secretary", "WARNING"):
+                if retries:
+                    self.assertEqual(secretary.ask_model({"model_routes": routes}, "s", "u"), "backup")
+                else:
+                    with self.assertRaises(HTTPError):
+                        secretary.ask_model({"model_routes": routes}, "s", "u")
+                self.assertEqual(ask.call_count, 2 if retries else 1)
 
     def test_config_validation(self):
         with TemporaryDirectory() as raw:
@@ -602,6 +707,8 @@ class TestPureHelpers(unittest.TestCase):
                 dict(CONFIG, chats=[{"conversation_id": CHAT, "account_ref": "smtp:1"}]),
                 dict(CONFIG, transcription={"base": "http://x", "model": "m", "key_file": "/k"}),
                 dict(CONFIG, model_base="https://model.invalid/v1?x=1"),
+                dict(CONFIG, model_routes=[]),
+                dict(CONFIG, model_routes=[{"model_base": "https://example.invalid"}]),
             ):
                 (home / "secretary.json").write_text(json.dumps(broken))
                 with self.assertRaises(ValueError):

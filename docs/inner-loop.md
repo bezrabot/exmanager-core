@@ -184,9 +184,10 @@ name. The existing timer checks the preview on passes between 06:00
 and 10:00 local time (end exclusive). Missed mornings are not backfilled.
 The pass reads `list_matters` over MCP and only considers current open
 matters watched by the configured person. It picks one focus, prioritizes
-due and overdue matters, distinguishes work that is waiting, and may
-name one undated matter to leave for later. Previous notes help vary the
-focus and phrasing. If there are no open matters or the proposed note
+due and overdue matters, and distinguishes work that is waiting when
+ranking it. The message names the selected matter without inventing a next
+step. The previous note helps vary the focus. If there are no open matters
+or the proposed note
 would repeat one already delivered, the preview stays silent.
 
 Delivery is one local file `morning-test-inbox/YYYY-MM-DD.json` in that
@@ -289,7 +290,11 @@ private home. It handles text over the same signed-in MCP session as the
 loop and answers in the same chat with \`userio.messages.prepare\` and a
 confirmed send. A claimed message is never sent twice: an interrupted pass
 reconciles its claim against the draft receipt before anything goes out
-again. Without a working text model the sender still gets an acknowledgment.
+again. Ordinary conversation gets an answer without adding or closing a
+matter. The text model receives today's date in the person's time zone.
+When it cannot process the message, the reply says the message stayed in
+the chat and no matter was created. To try again, send the request again
+once a route is working; there is no automatic replay of that reply.
 
 For a Telegram voice message the secretary downloads the original from that
 account and hands it to [\`voice-intake\`](mcp-data.md#voice-intake) through a
@@ -301,8 +306,8 @@ ID as its source; the secretary does not create a separate find.
 If transcription fails, the sender is told that the recording was kept
 for another try. To recover the transcript locally, run \`voice-intake
 --transcript-only\` with the saved \`source\` and omit \`--recording\`. This
-does not replay the secretary's reply. Journal output carries counts only;
-message text never reaches logs or the repository.
+does not replay the secretary's reply. The journal carries counts and safe
+failure reasons, never message text, provider response bodies or keys.
 
 The private \`secretary.json\` in the home turns the secretary on; moving it
 out stops the passes:
@@ -313,9 +318,10 @@ out stops the passes:
   "timezone": "Europe/Moscow",
   "endpoint": "https://userio.example",
   "token_file": "/private/userio-token",
-  "model_base": "https://model-provider.example/v1",
-  "model": "invented-model",
-  "model_key_file": "/private/model-key",
+  "model_routes": [
+    {"model_base": "https://primary.example/v1", "model": "invented-primary", "model_key_file": "/private/primary-key"},
+    {"model_base": "https://backup.example/v1", "model": "invented-backup", "model_key_file": "/private/backup-key"}
+  ],
   "transcription": {"base": "https://speech.example/v1", "model": "invented-speech", "key_file": "/private/speech-key"},
   "chats": [{"conversation_id": "conv_invented_test", "account_ref": "telegram:123", "start_at": 1798721447}]
 }
@@ -325,9 +331,18 @@ The endpoint and token are the same UserIO bearer as morning delivery uses.
 Each chat must be a stored direct Telegram conversation of the configured
 account. \`start_at\` (unix seconds) is optional: without it the pass answers
 only messages that arrive after the first one, with it also everything sent
-from that moment on. The model route must be one the person agreed to; its
-key file stays private, and the model sees only that person's matters. Both
-the secretary pass and the inner-loop pass take \`secretary.lock\` in the
+from that moment on. Every model route must be one the person agreed to;
+its key file stays private and the model sees only that person's matters.
+The secretary tries `model_routes` in order, moving to the next route on
+HTTP 429, HTTP 5xx or timeout. The journal records the route number and why
+it failed. Old settings with only top-level `model_base`, `model` and
+`model_key_file` still describe one route. Back up `secretary.json` before
+replacing those fields with the list; restore it if rolling back the release.
+After rollout, verify with an isolated UserIO diagnostic chat, an approved
+working backup and a test first route that returns 429. No real chat is
+needed for this check.
+
+Both the secretary pass and the inner-loop pass take \`secretary.lock\` in the
 home: two sessions of one home must never refresh the sign-in together
 (see the refresh token rule above). Enable the units with
 \`sh deploy/exmanager.sh install\` after adding \`secretary.json\`; the timer

@@ -44,6 +44,8 @@ The owner's wishes from 30 December 2026, in short. Add new ones with a date. Yo
 
 28. 31 December 2026: After the first invitation, let people sign in to the web page and authorize additional MCP clients with a passkey (such as Touch ID), or with an optional password, without asking for another link. Keep invitations for first entry and recovery, limit password attempts, and remove both credentials on revocation.
 
+29. 2 January 2027: Let the secretary answer ordinary conversation without creating a matter. Try the next approved model route when a weekly limit or temporary failure blocks the first. If nothing can process the message, say so without promising a retry. Respect a rest period until the person's local date, let them end it, and make the morning message name a concrete step or just the matter.
+
 ## Proposals of agents
 
 - (Claude) Share only a tiny library about links between matters with agent-herder, taken at a fixed commit.

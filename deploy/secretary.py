@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """One polling pass of the UserIO secretary (docs/inner-loop.md, UserIO secretary).
 
-New incoming messages in the configured direct Telegram chats become private
-matters of the signed-in person and are answered in the same chat, using the
+New incoming messages in configured direct Telegram chats are answered there;
+tasks become private matters of the signed-in person, using the
 loop's existing sign-in. Every incoming message id is claimed before sending
 and is never sent twice. Message text never reaches logs, the repository or
-stdout; the journal and stdout carry counts only.
+stdout; only counts and sanitized failure reasons are logged.
 """
 
 import argparse
@@ -14,18 +14,22 @@ import base64
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
 import sys
 import urllib.request
+from urllib.error import HTTPError, URLError
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlsplit
+from zoneinfo import ZoneInfo
 
+LOG = logging.getLogger("secretary")
 REPLY_LIMIT = 700
 HISTORY_LIMIT = 20
 MODEL_TIMEOUT = 90
@@ -39,12 +43,14 @@ INSTRUCTION = (
     '{"matter": {"title": "само дело кратко, словами человека", "due": "ГГГГ-ММ-ДД или null"} или null, '
     '"close": ["id"], "reply": "одна-две фразы: что записал или что ответил"}. '
     "Новое дело — когда человек просит сделать, напомнить или зафиксировать что-то. "
+    "На приветствие или обычный разговор ответь по-человечески, оставь matter: null и close: []. "
+    "Относительные даты считай по сегодняшней дате в часовом поясе человека. "
     "id для close берётся только из списка его дел; ничего не выдумывай."
 )
 
 
 from counterparty_reminders import review_chat, validate_config as validate_reminders
-from morning_delivery import _matching_draft
+from morning_delivery import REST_FILE, _matching_draft
 from userio_reader import audio_attachment, call as _userio_call, fetch as _fetch
 
 
@@ -54,16 +60,29 @@ def load_config(home):
         config = json.loads((home / "secretary.json").read_text())
     except FileNotFoundError:
         return None
-    texts = ("person", "timezone", "endpoint", "token_file", "model_base", "model", "model_key_file")
+    texts = ("person", "timezone", "endpoint", "token_file")
     if not isinstance(config, dict) or any(not isinstance(config.get(key), str) or not config[key].strip() for key in texts):
         raise ValueError("secretary.json has missing or empty fields")
     origin = urlsplit(config["endpoint"])
     if (origin.scheme != "https" or not origin.hostname or origin.username is not None
             or origin.path not in ("", "/") or origin.query or origin.fragment):
         raise ValueError("UserIO endpoint must use HTTPS")
-    model = urlsplit(config["model_base"])
-    if model.scheme != "https" or not model.hostname or model.username or model.password or model.query or model.fragment:
-        raise ValueError("model_base must be an HTTPS origin without a query")
+    keys = ("model_base", "model", "model_key_file")
+    # Normalize settings from an installed single-route release at the boundary.
+    routes = config.get("model_routes", [{key: config.get(key) for key in keys}])
+    if not isinstance(routes, list) or not routes:
+        raise ValueError("secretary.json needs at least one model route")
+    for route in routes:
+        if not isinstance(route, dict) or any(
+                not isinstance(route.get(key), str) or not route[key].strip() for key in keys):
+            raise ValueError("each model route needs model_base, model and model_key_file")
+        model = urlsplit(route["model_base"])
+        if (model.scheme != "https" or not model.hostname or model.username is not None
+                or model.query or model.fragment):
+            raise ValueError("model_base must be an HTTPS URL without credentials or a query")
+    config["model_routes"] = routes
+    for key in keys:
+        config.pop(key, None)
     speech = config["transcription"]
     if not isinstance(speech, dict) or not all(isinstance(speech.get(key), str) and speech[key].strip() for key in ("base", "model", "key_file")):
         raise ValueError("secretary.json needs transcription base, model and key_file")
@@ -143,7 +162,7 @@ def kept_reply(kind):
     if kind == "voice_unavailable":
         return "Не удалось обработать голосовое. Не могу подтвердить, что запись сохранилась."
     if kind == "model":
-        return "Сообщение получил и сохранил. Записать в дела пока не получилось, попробую позже."
+        return "Не удалось обработать сообщение. Оно осталось в чате. Дело не создано."
     return "Сообщение получил и сохранил."
 
 
@@ -202,7 +221,29 @@ def voice_intake(binary, data, config, chat, message_id, index, audio):
 
 
 def ask_model(config, system, user):
-    """One model call through the configured OpenAI-compatible route."""
+    # Log the route index, never the URL, headers or provider response.
+    for index, route in enumerate(config["model_routes"], 1):
+        try:
+            return _ask_route(route, system, user)
+        except HTTPError as error:
+            error.close()
+            LOG.warning("Model route %d failed: HTTP %d", index, error.code)
+            if error.code != 429 and not 500 <= error.code < 600:
+                raise
+            last = error
+        except (URLError, TimeoutError) as error:
+            if isinstance(error, URLError) and not isinstance(error.reason, TimeoutError):
+                LOG.warning("Model route %d failed: connection error", index)
+                raise
+            LOG.warning("Model route %d failed: timeout", index)
+            last = error
+        except Exception as error:
+            LOG.warning("Model route %d failed: %s", index, type(error).__name__)
+            raise
+    raise last
+
+
+def _ask_route(config, system, user):
     key = Path(config["model_key_file"]).read_text().strip()
     if not key:
         raise RuntimeError("model key file is empty")
@@ -271,9 +312,57 @@ def reconcile_claims(home, userio, state):
     return released, finished
 
 
-def _model_user(matters, text):
+def _model_user(matters, text, local):
     listed = [{"id": m.get("id"), "title": m.get("title"), "due": m.get("due")} for m in matters]
-    return "Открытые дела: " + json.dumps(listed, ensure_ascii=False) + "\nСообщение: " + text
+    return (f"Сегодня: {local.date().isoformat()}; часовой пояс: {local.tzinfo.key}.\n"
+            "Открытые дела: " + json.dumps(listed, ensure_ascii=False) + "\nСообщение: " + text)
+
+
+def rest_command(text, today):
+    # Standalone commands are local and work even when every model is down.
+    phrase = " ".join(text.lower().split()).rstrip(".!")
+    if phrase in {"закончить отдых", "возобнови утренние напоминания"}:
+        return "resume"
+    match = re.fullmatch(r"(?:я )?(?:пока )?отдыхаю до (\d{1,2}|\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})", phrase)
+    if not match:
+        return None
+    raw = match.group(1)
+    try:
+        if raw.isdecimal():
+            day = int(raw)
+            month = today.month + (day < today.day)
+            until = date(today.year + (month == 13), (month - 1) % 12 + 1, day)
+        elif "." in raw:
+            until = datetime.strptime(raw, "%d.%m.%Y").date()
+        else:
+            until = date.fromisoformat(raw)
+    except ValueError:
+        return "invalid"
+    return until if until >= today else "invalid"
+
+
+def _apply_rest(home, config, command, message):
+    if command == "invalid":
+        return "Не удалось определить будущую дату. Напишите дату в формате ДД.ММ.ГГГГ."
+    entry = home / REST_FILE
+    order = [message["received_at"], str(message["message_id"])]
+    try:
+        prior = json.loads(entry.read_text())
+    except FileNotFoundError:
+        prior = {}
+    if prior.get("person") == config["person"] and prior["order"] >= order:
+        if prior["order"] > order:
+            return "Более новая команда уже изменила расписание утренних напоминаний."
+        until = prior["until"]
+    else:
+        until = None if command == "resume" else command.isoformat()
+        _write_entry(entry, {"person": config["person"], "timezone": config["timezone"],
+                             "until": until, "order": order})
+    if until is None:
+        return "Утренние напоминания возобновятся."
+    day = date.fromisoformat(until)
+    return (f"Утренние напоминания на паузе до {day:%d.%m.%Y}. В этот день они возобновятся. "
+            "Чтобы закончить отдых раньше, напишите «Закончить отдых».")
 
 
 def _normalize(message):
@@ -341,7 +430,7 @@ def _send_reply(userio, chat, message_id, reply_text):
     })
 
 
-async def _answer_one(message, config, home, mcp, userio, model, matters, binary, data):
+async def _answer_one(message, config, home, mcp, userio, model, matters, binary, data, local):
     # Claim, record and answer once; return a fail-open kind or None.
     chat = message["_chat"]
     message_id = str(message.get("message_id"))
@@ -377,13 +466,19 @@ async def _answer_one(message, config, home, mcp, userio, model, matters, binary
                     fail_kind = "voice_unavailable"
         except Exception:
             fail_kind = "voice_unavailable"
+    command = rest_command(text, local.date()) if not fail_kind else None
     if fail_kind:
         reply_text = kept_reply(fail_kind)
+    elif command is not None:
+        reply_text = _apply_rest(home, config, command, message)
     elif text:
         try:
-            reply = model(config, INSTRUCTION, _model_user(matters, text))
+            reply = await asyncio.to_thread(model, config, INSTRUCTION, _model_user(matters, text, local))
             plan = parse_model_reply(reply, {m.get("id") for m in matters})
-        except Exception:
+            if plan is None:
+                LOG.warning("Model reply did not match the secretary format")
+        except Exception as error:
+            LOG.warning("Secretary model did not complete: %s", type(error).__name__)
             plan = None
         if plan is None:
             fail_kind = "model"
@@ -421,11 +516,12 @@ async def _answer_one(message, config, home, mcp, userio, model, matters, binary
     return fail_kind
 
 
-async def run_pass(home, mcp_factory, userio, model, *, binary, data):
-    """One pass over every configured chat; counts only, never message text."""
+async def run_pass(home, mcp_factory, userio, model, *, binary, data, now=None):
+    """One pass over every configured chat; never log message text."""
     config = load_config(home)
     if config is None:
         return "off"
+    local = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(config["timezone"]))
     state = _load_state(home)
     reconcile_claims(home, userio, state)
     answered = kept = failed = 0
@@ -490,7 +586,7 @@ async def run_pass(home, mcp_factory, userio, model, *, binary, data):
                 if claim_path(home, str(message.get("message_id"))).exists():
                     continue
                 try:
-                    outcome = await _answer_one(message, config, home, mcp, userio, model, matters, binary, data)
+                    outcome = await _answer_one(message, config, home, mcp, userio, model, matters, binary, data, local)
                 except Exception:
                     failed += 1  # the claim and its draft wait for the next reconcile
                     continue
